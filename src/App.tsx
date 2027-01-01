@@ -222,66 +222,66 @@ export default function App() {
         />
       )}
 
-      {/* TOP-LEFT HUD: Minimap + Buttons + District / Interior / Mission */}
+      {/* TOP-LEFT HUD: Minimap + Compact Buttons + District / Interior / Mission */}
       {appScreen === 'playing' && !hud.activeCutscene && !pauseMenuOpen && (
-      <div className="absolute top-2.5 left-2.5 sm:top-4 sm:left-4 z-20 flex flex-col sm:flex-row items-start gap-1.5 sm:gap-2.5 pointer-events-none max-w-[52vw]">
+      <div className="absolute top-2.5 left-2.5 lg:top-4 lg:left-4 z-20 flex flex-row items-start gap-2 lg:gap-2.5 pointer-events-none max-w-[calc(100vw-200px)] sm:max-w-[calc(100vw-230px)] lg:max-w-[50vw]">
         <Minimap hud={hud} />
 
-        <div className="flex flex-col gap-1.5 pointer-events-auto">
-          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+        <div className="flex flex-col gap-1 pointer-events-auto min-w-0">
+          <div className="flex flex-wrap items-center gap-1 lg:gap-1.5">
             <button
               type="button"
               onClick={() => setPauseMenuOpen(true)}
-              className="h-11 min-w-[44px] px-2.5 sm:h-12 sm:px-3.5 rounded-xl bg-zinc-950/85 border border-white/20 text-zinc-100 hover:bg-zinc-900 flex items-center justify-center gap-1.5 text-xs sm:text-sm font-semibold active:scale-95"
+              className="h-10 w-10 lg:w-auto lg:h-11 lg:px-3 rounded-xl bg-zinc-950/85 border border-white/20 text-zinc-100 hover:bg-zinc-900 flex items-center justify-center gap-1.5 text-xs font-semibold active:scale-95 shrink-0"
               aria-label="Меню и сохранения"
             >
               <Menu className="w-5 h-5 text-sky-400" />
-              <span className="hidden sm:inline">Меню</span>
+              <span className="hidden lg:inline">Меню</span>
             </button>
 
             <button
               type="button"
               onClick={() => setSettingsOpen(true)}
-              className="h-11 min-w-[44px] px-2.5 sm:h-12 sm:px-3.5 rounded-xl bg-zinc-950/85 border border-white/20 text-zinc-100 hover:bg-zinc-900 flex items-center justify-center gap-1.5 text-xs sm:text-sm font-semibold active:scale-95"
+              className="h-10 w-10 lg:w-auto lg:h-11 lg:px-3 rounded-xl bg-zinc-950/85 border border-white/20 text-zinc-100 hover:bg-zinc-900 flex items-center justify-center gap-1.5 text-xs font-semibold active:scale-95 shrink-0"
               aria-label="Настройки графики и звука"
             >
               <Settings className="w-5 h-5 text-amber-400" />
-              <span className="hidden sm:inline">Настройки</span>
+              <span className="hidden lg:inline">Настройки</span>
             </button>
 
             <button
               type="button"
               onClick={() => setStoryOpen(true)}
-              className={`h-11 min-w-[44px] px-3 sm:h-12 sm:px-3.5 rounded-xl border flex items-center justify-center gap-1.5 text-xs sm:text-sm font-semibold active:scale-95 ${
+              className={`h-10 w-10 lg:w-auto lg:h-11 lg:px-3 rounded-xl border flex items-center justify-center gap-1.5 text-xs font-semibold active:scale-95 shrink-0 ${
                 hud.story?.started && !hud.story.ending
                   ? 'bg-cyan-600/90 border-cyan-300 text-white'
                   : 'bg-amber-500/90 border-amber-200 text-zinc-950'
               }`}
               aria-label="Сюжет"
             >
-              <Clapperboard className="w-4 h-4 sm:w-5 sm:h-5" />
-              <span className="hidden sm:inline">Сюжет</span>
+              <Clapperboard className="w-5 h-5" />
+              <span className="hidden lg:inline">Сюжет</span>
             </button>
 
             <button
               type="button"
               onClick={() => setMissionsOpen(true)}
-              className={`h-11 min-w-[44px] px-3 sm:h-12 sm:px-3.5 rounded-xl border flex items-center justify-center gap-1.5 text-xs sm:text-sm font-semibold active:scale-95 ${
+              className={`h-10 px-2 lg:h-11 lg:px-3 rounded-xl border flex items-center justify-center gap-1 text-[11px] lg:text-xs font-semibold active:scale-95 shrink-0 ${
                 hud.mission
                   ? 'bg-red-600/90 border-red-300 text-white'
                   : 'bg-zinc-950/85 border-white/20 text-zinc-100 hover:bg-zinc-900'
               }`}
               aria-label="Миссии"
             >
-              <Flag className="w-4 h-4 sm:w-5 sm:h-5" />
-              <span className="hidden sm:inline">Миссии</span>
-              <span>{hud.completedMissions.length}/{MISSIONS.length}</span>
+              <Flag className="w-4 h-4" />
+              <span className="hidden lg:inline">Миссии</span>
+              <span className="font-mono-num">{hud.completedMissions.length}/{MISSIONS.length}</span>
             </button>
 
             <button
               type="button"
               onClick={() => engineRef.current?.toggleDance()}
-              className={`h-11 min-w-[44px] px-2.5 sm:h-12 sm:px-3.5 rounded-xl border flex items-center justify-center gap-1.5 text-xs sm:text-sm font-semibold active:scale-95 ${
+              className={`h-10 w-10 lg:w-auto lg:h-11 lg:px-3 rounded-xl border flex items-center justify-center gap-1.5 text-xs font-semibold active:scale-95 shrink-0 ${
                 hud.isDancing
                   ? 'bg-fuchsia-600 border-fuchsia-300 text-white'
                   : 'bg-zinc-950/85 border-white/20 text-zinc-100 hover:bg-zinc-900'
@@ -289,7 +289,7 @@ export default function App() {
               aria-label="Танец Гангам Стайл"
             >
               <Music className="w-5 h-5 text-amber-400" />
-              <span className="hidden sm:inline">{hud.isDancing ? 'Стоп' : 'Танец'}</span>
+              <span className="hidden lg:inline">{hud.isDancing ? 'Стоп' : 'Танец'}</span>
             </button>
 
             <button
@@ -299,27 +299,27 @@ export default function App() {
                 engineRef.current?.setInput({ moveX: 0, moveY: 0, attack: false, sprint: false });
                 setPhoneOpen(true);
               }}
-              className="h-11 min-w-[44px] px-3 sm:h-12 sm:px-4 rounded-xl bg-sky-600/95 border border-sky-300/70 text-white hover:bg-sky-500 flex items-center justify-center gap-1.5 text-xs sm:text-sm font-semibold shadow-md active:scale-95"
+              className="h-10 w-10 lg:w-auto lg:h-11 lg:px-3.5 rounded-xl bg-sky-600/95 border border-sky-300/70 text-white hover:bg-sky-500 flex items-center justify-center gap-1.5 text-xs font-semibold shadow-md active:scale-95 shrink-0"
               aria-label="Открыть телефон"
             >
               <Smartphone className="w-5 h-5" />
-              <span className="hidden sm:inline">Телефон</span>
+              <span className="hidden lg:inline">Телефон</span>
             </button>
 
             <button
               type="button"
               onClick={toggleFullscreen}
-              className="w-11 h-11 sm:w-12 sm:h-12 rounded-xl bg-zinc-950/85 border border-white/20 text-zinc-100 hover:bg-zinc-900 flex items-center justify-center active:scale-95"
+              className="w-10 h-10 lg:w-11 lg:h-11 rounded-xl bg-zinc-950/85 border border-white/20 text-zinc-100 hover:bg-zinc-900 flex items-center justify-center active:scale-95 shrink-0"
               aria-label="Полный экран"
             >
               <Maximize2 className="w-5 h-5" />
             </button>
           </div>
 
-          <div className="px-2 py-0.5 sm:px-2.5 sm:py-1 rounded-lg bg-zinc-950/75 text-[10px] sm:text-[11px] text-zinc-200 font-medium flex items-center gap-1.5 max-w-[170px] sm:max-w-none truncate">
+          <div className="px-2 py-0.5 rounded-lg bg-zinc-950/75 text-[10px] lg:text-[11px] text-zinc-200 font-medium flex items-center gap-1.5 max-w-[190px] sm:max-w-[260px] lg:max-w-none truncate">
             {hud.insideBuildingName ? (
               <span className="flex items-center gap-1 text-emerald-400 font-semibold truncate">
-                <DoorOpen className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" />
+                <DoorOpen className="w-3 h-3 lg:w-3.5 lg:h-3.5 shrink-0" />
                 <span className="truncate">{hud.insideBuildingName}</span>
               </span>
             ) : (
@@ -334,7 +334,7 @@ export default function App() {
           </div>
 
           {hud.mission && (
-            <div className="px-2 py-1 sm:px-2.5 sm:py-1.5 rounded-lg bg-zinc-950/85 border border-amber-400/40 text-[11px] sm:text-xs text-zinc-100 flex flex-col gap-0.5 max-w-[185px] sm:max-w-[260px]">
+            <div className="px-2 py-1 rounded-lg bg-zinc-950/85 border border-amber-400/40 text-[10px] lg:text-xs text-zinc-100 flex flex-col gap-0.5 max-w-[200px] sm:max-w-[250px] lg:max-w-[270px]">
               <div className="flex items-center gap-1.5 font-semibold text-amber-400 truncate">
                 <span className="truncate">
                   #{hud.mission.missionNumber} {hud.mission.title}
@@ -343,7 +343,7 @@ export default function App() {
                   <span className="font-mono-num text-red-400 shrink-0">{hud.mission.timeLeft}с</span>
                 )}
               </div>
-              <div className="text-[10px] sm:text-[11px] text-zinc-200 flex items-center justify-between gap-2">
+              <div className="text-[10px] text-zinc-200 flex items-center justify-between gap-2">
                 <span className="truncate">{hud.mission.objectiveText}</span>
                 <span className="font-mono-num text-zinc-400 shrink-0">{hud.mission.distance}м</span>
               </div>
@@ -353,13 +353,13 @@ export default function App() {
             <button
               type="button"
               onClick={() => setStoryOpen(true)}
-              className="text-left px-2 py-1 sm:px-2.5 sm:py-1.5 rounded-lg bg-zinc-950/85 border border-cyan-400/50 text-[11px] sm:text-xs text-zinc-100 flex flex-col gap-0.5 max-w-[185px] sm:max-w-[270px] active:scale-[0.98]"
+              className="text-left px-2 py-1 rounded-lg bg-zinc-950/85 border border-cyan-400/50 text-[10px] lg:text-xs text-zinc-100 flex flex-col gap-0.5 max-w-[200px] sm:max-w-[250px] lg:max-w-[280px] active:scale-[0.98]"
             >
               <div className="flex items-center gap-1.5 font-semibold text-cyan-300 truncate">
                 <Clapperboard className="w-3 h-3 shrink-0" />
                 <span className="truncate">{hud.story.chapterTitle}</span>
               </div>
-              <div className="text-[10px] sm:text-[11px] text-zinc-200 flex items-center justify-between gap-2">
+              <div className="text-[10px] text-zinc-200 flex items-center justify-between gap-2">
                 <span className="truncate">{hud.story.objectiveText}</span>
                 <span className="font-mono-num text-cyan-200 shrink-0">{hud.story.distance}м</span>
               </div>
@@ -371,26 +371,26 @@ export default function App() {
 
       {/* TOP-RIGHT HUD: Status + Character Portrait + Expandable 6-Weapon Arsenal */}
       {appScreen === 'playing' && !hud.activeCutscene && !pauseMenuOpen && (
-      <div className="absolute top-2.5 right-2.5 sm:top-4 sm:right-4 z-20 flex flex-col items-end gap-1.5 pointer-events-none">
-        <div className="flex items-start gap-1.5 sm:gap-2.5">
+      <div className="absolute top-2.5 right-2.5 lg:top-4 lg:right-4 z-20 flex flex-col items-end gap-1.5 pointer-events-none">
+        <div className="flex items-start gap-1.5 lg:gap-2.5">
           <div className="flex flex-col items-end gap-1">
-            <div className="flex items-center gap-2 bg-zinc-950/75 px-2 sm:px-3 py-1 rounded-xl border border-white/10">
-              <span className="font-display text-sm sm:text-xl font-bold text-zinc-100 font-mono-num leading-none">
+            <div className="flex items-center gap-2 bg-zinc-950/75 px-2 lg:px-3 py-1 rounded-xl border border-white/10">
+              <span className="font-display text-sm lg:text-xl font-bold text-zinc-100 font-mono-num leading-none">
                 {hud.gameTimeStr}
               </span>
-              <span className="font-display text-sm sm:text-xl font-bold text-emerald-400 font-mono-num leading-none">
+              <span className="font-display text-sm lg:text-xl font-bold text-emerald-400 font-mono-num leading-none">
                 ${String(hud.cash).padStart(5, '0')}
               </span>
             </div>
 
-            <div className="w-28 sm:w-44 bg-zinc-950/75 px-2 py-1 sm:px-2.5 sm:py-1.5 rounded-xl border border-white/10 flex flex-col gap-1">
-              <div className="w-full h-2 sm:h-2.5 bg-zinc-800 rounded-sm overflow-hidden">
+            <div className="w-28 lg:w-44 bg-zinc-950/75 px-2 py-1 lg:px-2.5 lg:py-1.5 rounded-xl border border-white/10 flex flex-col gap-1">
+              <div className="w-full h-2 lg:h-2.5 bg-zinc-800 rounded-sm overflow-hidden">
                 <div
                   className="h-full bg-red-500 transition-all duration-150"
                   style={{ width: `${hud.health}%` }}
                 />
               </div>
-              <div className="w-full h-1.5 sm:h-2 bg-zinc-800 rounded-sm overflow-hidden">
+              <div className="w-full h-1.5 lg:h-2 bg-zinc-800 rounded-sm overflow-hidden">
                 <div
                   className="h-full bg-sky-400 transition-all duration-150"
                   style={{ width: `${hud.armor}%` }}
@@ -398,10 +398,10 @@ export default function App() {
               </div>
             </div>
 
-            <div className="flex items-center gap-0.5 sm:gap-1 px-1">
+            <div className="flex items-center gap-0.5 lg:gap-1 px-1">
               {hud.wantedLevel >= 3 && (
                 <span
-                  className={`mr-1 px-1.5 py-0.5 rounded text-[9px] sm:text-[10px] font-bold tracking-wider ${
+                  className={`mr-1 px-1.5 py-0.5 rounded text-[9px] lg:text-[10px] font-bold tracking-wider ${
                     hud.wantedLevel >= 5
                       ? 'bg-lime-500/90 text-zinc-950'
                       : 'bg-blue-600/90 text-white'
@@ -413,7 +413,7 @@ export default function App() {
               {[1, 2, 3, 4, 5].map((star) => (
                 <Star
                   key={star}
-                  className={`w-3.5 h-3.5 sm:w-4 sm:h-4 ${
+                  className={`w-3.5 h-3.5 lg:w-4 lg:h-4 ${
                     star <= hud.wantedLevel
                       ? 'fill-amber-400 text-amber-300'
                       : 'fill-zinc-900/60 text-zinc-600'
@@ -426,7 +426,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => setWeaponBarOpen((v) => !v)}
-            className="pointer-events-auto relative w-[48px] h-[58px] sm:w-[66px] sm:h-[76px] rounded-xl bg-zinc-950/85 border-2 border-amber-400/60 overflow-hidden shadow-lg flex flex-col items-center justify-end active:scale-95 shrink-0"
+            className="pointer-events-auto relative w-[48px] h-[58px] lg:w-[66px] lg:h-[76px] rounded-xl bg-zinc-950/85 border-2 border-amber-400/60 overflow-hidden shadow-lg flex flex-col items-center justify-end active:scale-95 shrink-0"
             aria-label="Выбрать оружие"
           >
             {!portraitImgError ? (
@@ -441,7 +441,7 @@ export default function App() {
                 <span>ГГ</span>
               </div>
             )}
-            <div className="relative z-10 w-full bg-zinc-950/85 py-0.5 text-center text-[9px] sm:text-[10px] font-bold tracking-wider text-amber-400 font-mono-num">
+            <div className="relative z-10 w-full bg-zinc-950/85 py-0.5 text-center text-[9px] lg:text-[10px] font-bold tracking-wider text-amber-400 font-mono-num">
               {currentWeaponLabel}
               {hud.weapon !== 'fist' && hud.weapon !== 'bat' ? `·${hud.ammo[hud.weapon]}` : ''}
             </div>
@@ -505,14 +505,14 @@ export default function App() {
 
       {/* Center Toast */}
       {appScreen === 'playing' && !pauseMenuOpen && !hud.activeCutscene && hud.toastText && !hud.wasted && !hud.busted && (
-        <div className="absolute top-28 sm:top-14 left-1/2 -translate-x-1/2 z-20 max-w-[90vw] px-3.5 py-1.5 rounded-xl bg-zinc-950/85 border border-amber-400/40 text-amber-300 text-xs sm:text-sm font-semibold text-center pointer-events-none shadow-lg">
+        <div className="absolute top-14 left-1/2 -translate-x-1/2 z-20 max-w-[85vw] px-3.5 py-1.5 rounded-xl bg-zinc-950/85 border border-amber-400/40 text-amber-300 text-xs lg:text-sm font-semibold text-center pointer-events-none shadow-lg">
           {hud.toastText}
         </div>
       )}
 
       {/* Active Radio FM, Bus Ride, Client Taxi & Driver Job HUD Widgets */}
       {appScreen === 'playing' && !pauseMenuOpen && !hud.activeCutscene && !hud.wasted && !hud.busted && (
-        <div className="absolute top-[132px] right-2.5 sm:top-4 sm:right-auto sm:left-1/2 sm:-translate-x-1/2 z-20 flex flex-col items-end sm:items-center gap-1.5 pointer-events-none max-w-[290px] sm:max-w-sm">
+        <div className="absolute top-[98px] right-2.5 lg:top-4 lg:right-auto lg:left-1/2 lg:-translate-x-1/2 z-20 flex flex-col items-end lg:items-center gap-1.5 pointer-events-none max-w-[260px] lg:max-w-sm">
           {/* Radio FM Bar (shown in any vehicle or while radio is actively playing) */}
           {(hud.inVehicle || hud.radio?.playing) && hud.radio && (
             <div className="pointer-events-auto flex items-center gap-1.5 bg-zinc-950/90 border border-white/20 rounded-2xl px-2.5 py-1.5 shadow-lg">

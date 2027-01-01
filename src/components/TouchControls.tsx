@@ -174,18 +174,18 @@ export const TouchControls = React.memo(function TouchControls({ engineRef, hud,
 
       {/* LEFT THUMB ZONE (hidden while riding as taxi/bus passenger) */}
       {!isPassenger && (
-      <div className="absolute left-3 bottom-4 sm:left-6 sm:bottom-5 pointer-events-none touch-none">
+      <div className="absolute left-3 bottom-3 lg:left-6 lg:bottom-5 pointer-events-none touch-none">
         {!hud.inVehicle || driveControlStyle === 'joystick' ? (
           <div
             onPointerDown={handleJoyDown}
             onPointerMove={handleJoyMove}
             onPointerUp={handleJoyUp}
             onPointerCancel={handleJoyUp}
-            className="pointer-events-auto relative w-[104px] h-[104px] sm:w-[118px] sm:h-[118px] rounded-full bg-zinc-950/55 border-2 border-white/25 flex items-center justify-center touch-none"
+            className="pointer-events-auto relative w-[92px] h-[92px] lg:w-[116px] lg:h-[116px] rounded-full bg-zinc-950/55 border-2 border-white/25 flex items-center justify-center touch-none"
           >
-            <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-full border border-white/15 pointer-events-none" />
+            <div className="w-8 h-8 lg:w-10 lg:h-10 rounded-full border border-white/15 pointer-events-none" />
             <div
-              className="absolute w-[44px] h-[44px] sm:w-[50px] sm:h-[50px] rounded-full bg-amber-500/90 border-2 border-zinc-950 shadow-md pointer-events-none"
+              className="absolute w-[40px] h-[40px] lg:w-[50px] lg:h-[50px] rounded-full bg-amber-500/90 border-2 border-zinc-950 shadow-md pointer-events-none"
               style={{
                 transform: `translate(${joyKnob.x}px, ${joyKnob.y}px)`,
               }}
@@ -262,7 +262,7 @@ export const TouchControls = React.memo(function TouchControls({ engineRef, hud,
       )}
 
       {/* RIGHT THUMB ZONE (outer container pointer-events-none to avoid overlapping left steer on narrow vertical screens!) */}
-      <div className="absolute right-3 bottom-4 sm:right-6 sm:bottom-5 pointer-events-none touch-none flex flex-col items-end gap-2">
+      <div className="absolute right-3 bottom-3 lg:right-6 lg:bottom-5 pointer-events-none touch-none flex flex-col items-end gap-2">
         {hud.inVehicle ? (
           <>
             <div className="flex items-center gap-1.5 sm:gap-2 pointer-events-none">

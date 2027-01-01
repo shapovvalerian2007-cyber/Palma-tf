@@ -331,7 +331,7 @@ export const Minimap = memo(function Minimap({ hud }: MinimapProps) {
   }, [hud]);
 
   return (
-    <div className="relative w-[92px] h-[92px] sm:w-[120px] sm:h-[120px] rounded-full bg-zinc-950/90 shadow-xl overflow-hidden shrink-0">
+    <div className="relative w-[84px] h-[84px] lg:w-[116px] lg:h-[116px] rounded-full bg-zinc-950/90 shadow-xl overflow-hidden shrink-0">
       <canvas ref={canvasRef} width={224} height={224} className="w-full h-full block" />
     </div>
   );
