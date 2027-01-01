@@ -8,6 +8,7 @@ import { LoadingScreen } from './components/LoadingScreen';
 import { MainMenu } from './components/MainMenu';
 import { Minimap } from './components/Minimap';
 import { MissionsModal } from './components/MissionsModal';
+import { OfflineIndicator } from './components/PWAInstallButton';
 import { SmartphoneModal } from './components/phone/SmartphoneModal';
 import { ShopModal } from './components/ShopModal';
 import { StoryJournalModal } from './components/StoryJournalModal';
@@ -871,6 +872,8 @@ export default function App() {
       {appScreen === 'loading' && (
         <LoadingScreen modeLabel={loadingModeLabel} onComplete={handleLoadingComplete} />
       )}
+
+      <OfflineIndicator />
     </div>
   );
 }

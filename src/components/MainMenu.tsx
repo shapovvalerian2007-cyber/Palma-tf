@@ -11,6 +11,7 @@ import {
   SaveSlotId,
 } from '../game/saves';
 import { GTA_LOADING_SLIDES } from './LoadingScreen';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface MainMenuProps {
   voiceEnabled: boolean;
@@ -197,6 +198,8 @@ export function MainMenu({
               <FolderOpen className="w-4 h-4 text-sky-400" />
               <span>{inGame ? 'Сохранить / Загрузить' : 'Загрузить сохранение'}</span>
             </button>
+
+            <PWAInstallButton />
           </div>
         </div>
 
