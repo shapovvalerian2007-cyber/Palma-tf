@@ -1,0 +1,6 @@
+{
+  "name": "Los Palma: Open World",
+  "description": "3D open-world action driving sandbox inspired by classic West Coast street games with mobile landscape controls and live graphics settings.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
