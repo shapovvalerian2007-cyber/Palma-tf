@@ -12,12 +12,12 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
+        injectRegister: 'inline',
+        manifestFilename: 'manifest.json',
         includeAssets: [
           'favicon.ico',
           'apple-touch-icon.png',
           'icon.svg',
-          'screenshot-wide.jpg',
-          'screenshot-mobile.jpg',
         ],
         manifest: {
           id: '/',
@@ -75,6 +75,7 @@ export default defineConfig(() => {
         workbox: {
           maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,jpg,jpeg,svg,woff,woff2}'],
+          globIgnores: ['**/aistudio/Screenshot_*', '**/screenshot-*.jpg'],
           navigateFallback: '/index.html',
           runtimeCaching: [
             {
