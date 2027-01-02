@@ -90,6 +90,7 @@ export default function App() {
   const [shopOpen, setShopOpen] = useState(false);
   const [phoneOpen, setPhoneOpen] = useState(false);
   const [pauseMenuOpen, setPauseMenuOpen] = useState(false);
+  const [hudMenuOpen, setHudMenuOpen] = useState(false);
   const [weaponBarOpen, setWeaponBarOpen] = useState(false);
   const [portraitImgError, setPortraitImgError] = useState(false);
   const [appScreen, setAppScreen] = useState<'menu' | 'loading' | 'playing'>('menu');
@@ -181,11 +182,15 @@ export default function App() {
     const action = pendingActionRef.current;
     pendingActionRef.current = null;
     setAppScreen('playing');
-    if (action?.kind === 'new') {
-      engineRef.current?.resetForNewGame();
-      engineRef.current?.startStory();
-    } else if (action?.kind === 'load') {
-      engineRef.current?.applySaveSnapshot(action.save);
+    try {
+      if (action?.kind === 'new') {
+        engineRef.current?.resetForNewGame();
+        engineRef.current?.startStory();
+      } else if (action?.kind === 'load') {
+        engineRef.current?.applySaveSnapshot(action.save);
+      }
+    } catch (err) {
+      console.error('Failed to start game action:', err);
     }
   }, []);
 
@@ -224,97 +229,122 @@ export default function App() {
 
       {/* TOP-LEFT HUD: Minimap + Compact Buttons + District / Interior / Mission */}
       {appScreen === 'playing' && !hud.activeCutscene && !pauseMenuOpen && (
-      <div className="absolute top-2.5 left-2.5 lg:top-4 lg:left-4 z-20 flex flex-row items-start gap-2 lg:gap-2.5 pointer-events-none max-w-[calc(100vw-200px)] sm:max-w-[calc(100vw-230px)] lg:max-w-[50vw]">
+      <div className="absolute top-2.5 left-2.5 lg:top-4 lg:left-4 z-20 flex flex-col sm:flex-row items-start gap-1.5 sm:gap-2 lg:gap-2.5 pointer-events-none max-w-[calc(100vw-200px)] sm:max-w-[calc(100vw-230px)] lg:max-w-[50vw]">
         <Minimap hud={hud} />
 
-        <div className="flex flex-col gap-1 pointer-events-auto min-w-0">
-          <div className="flex flex-wrap items-center gap-1 lg:gap-1.5">
+        <div className="flex flex-col gap-1 pointer-events-auto min-w-0 relative">
+          <div className="flex items-center gap-1.5">
             <button
               type="button"
-              onClick={() => setPauseMenuOpen(true)}
-              className="h-10 w-10 lg:w-auto lg:h-11 lg:px-3 rounded-xl bg-zinc-950/85 border border-white/20 text-zinc-100 hover:bg-zinc-900 flex items-center justify-center gap-1.5 text-xs font-semibold active:scale-95 shrink-0"
-              aria-label="Меню и сохранения"
+              onClick={() => setHudMenuOpen((v) => !v)}
+              className={`w-10 h-10 lg:w-11 lg:h-11 aspect-square rounded-xl border flex items-center justify-center shadow-md active:scale-95 shrink-0 ${
+                hudMenuOpen
+                  ? 'bg-zinc-800 border-amber-400/70 text-amber-300'
+                  : 'bg-zinc-950/90 border-white/25 text-zinc-100 hover:bg-zinc-900'
+              }`}
+              title="Меню"
+              aria-label="Открыть меню игры"
             >
               <Menu className="w-5 h-5 text-sky-400" />
-              <span className="hidden lg:inline">Меню</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setSettingsOpen(true)}
-              className="h-10 w-10 lg:w-auto lg:h-11 lg:px-3 rounded-xl bg-zinc-950/85 border border-white/20 text-zinc-100 hover:bg-zinc-900 flex items-center justify-center gap-1.5 text-xs font-semibold active:scale-95 shrink-0"
-              aria-label="Настройки графики и звука"
-            >
-              <Settings className="w-5 h-5 text-amber-400" />
-              <span className="hidden lg:inline">Настройки</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setStoryOpen(true)}
-              className={`h-10 w-10 lg:w-auto lg:h-11 lg:px-3 rounded-xl border flex items-center justify-center gap-1.5 text-xs font-semibold active:scale-95 shrink-0 ${
-                hud.story?.started && !hud.story.ending
-                  ? 'bg-cyan-600/90 border-cyan-300 text-white'
-                  : 'bg-amber-500/90 border-amber-200 text-zinc-950'
-              }`}
-              aria-label="Сюжет"
-            >
-              <Clapperboard className="w-5 h-5" />
-              <span className="hidden lg:inline">Сюжет</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setMissionsOpen(true)}
-              className={`h-10 px-2 lg:h-11 lg:px-3 rounded-xl border flex items-center justify-center gap-1 text-[11px] lg:text-xs font-semibold active:scale-95 shrink-0 ${
-                hud.mission
-                  ? 'bg-red-600/90 border-red-300 text-white'
-                  : 'bg-zinc-950/85 border-white/20 text-zinc-100 hover:bg-zinc-900'
-              }`}
-              aria-label="Миссии"
-            >
-              <Flag className="w-4 h-4" />
-              <span className="hidden lg:inline">Миссии</span>
-              <span className="font-mono-num">{hud.completedMissions.length}/{MISSIONS.length}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => engineRef.current?.toggleDance()}
-              className={`h-10 w-10 lg:w-auto lg:h-11 lg:px-3 rounded-xl border flex items-center justify-center gap-1.5 text-xs font-semibold active:scale-95 shrink-0 ${
-                hud.isDancing
-                  ? 'bg-fuchsia-600 border-fuchsia-300 text-white'
-                  : 'bg-zinc-950/85 border-white/20 text-zinc-100 hover:bg-zinc-900'
-              }`}
-              aria-label="Танец Гангам Стайл"
-            >
-              <Music className="w-5 h-5 text-amber-400" />
-              <span className="hidden lg:inline">{hud.isDancing ? 'Стоп' : 'Танец'}</span>
             </button>
 
             <button
               type="button"
               onClick={() => {
+                setHudMenuOpen(false);
                 engineRef.current?.setAiming(false);
                 engineRef.current?.setInput({ moveX: 0, moveY: 0, attack: false, sprint: false });
                 setPhoneOpen(true);
               }}
-              className="h-10 w-10 lg:w-auto lg:h-11 lg:px-3.5 rounded-xl bg-sky-600/95 border border-sky-300/70 text-white hover:bg-sky-500 flex items-center justify-center gap-1.5 text-xs font-semibold shadow-md active:scale-95 shrink-0"
+              className="w-10 h-10 lg:w-11 lg:h-11 aspect-square rounded-xl bg-sky-600/95 border border-sky-300/70 text-white hover:bg-sky-500 flex items-center justify-center shadow-md active:scale-95 shrink-0"
+              title="Телефон"
               aria-label="Открыть телефон"
             >
               <Smartphone className="w-5 h-5" />
-              <span className="hidden lg:inline">Телефон</span>
             </button>
 
             <button
               type="button"
-              onClick={toggleFullscreen}
-              className="w-10 h-10 lg:w-11 lg:h-11 rounded-xl bg-zinc-950/85 border border-white/20 text-zinc-100 hover:bg-zinc-900 flex items-center justify-center active:scale-95 shrink-0"
-              aria-label="Полный экран"
+              onClick={() => {
+                setHudMenuOpen(false);
+                engineRef.current?.toggleDance();
+              }}
+              className={`w-10 h-10 lg:w-11 lg:h-11 aspect-square rounded-xl border flex items-center justify-center shadow-md active:scale-95 shrink-0 ${
+                hud.isDancing
+                  ? 'bg-fuchsia-600/95 border-fuchsia-300/80 text-white hover:bg-fuchsia-500'
+                  : 'bg-zinc-950/90 border-fuchsia-400/50 text-fuchsia-400 hover:bg-zinc-900'
+              }`}
+              title={hud.isDancing ? 'Остановить танец' : 'Танец'}
+              aria-label={hud.isDancing ? 'Остановить танец' : 'Начать танец'}
             >
-              <Maximize2 className="w-5 h-5" />
+              <Music className="w-5 h-5" />
             </button>
           </div>
+
+          {hudMenuOpen && (
+            <div className="absolute top-12 left-0 z-40 w-52 bg-zinc-950/95 border border-white/20 rounded-2xl p-1.5 shadow-2xl flex flex-col gap-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setHudMenuOpen(false);
+                  setPauseMenuOpen(true);
+                }}
+                className="w-full px-3 py-2.5 rounded-xl bg-zinc-900/90 hover:bg-zinc-800 text-zinc-100 text-xs font-semibold flex items-center gap-2.5 active:scale-[0.98]"
+              >
+                <Menu className="w-4 h-4 text-sky-400 shrink-0" />
+                <span>Сохранения и пауза</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setHudMenuOpen(false);
+                  setSettingsOpen(true);
+                }}
+                className="w-full px-3 py-2.5 rounded-xl bg-zinc-900/90 hover:bg-zinc-800 text-zinc-100 text-xs font-semibold flex items-center gap-2.5 active:scale-[0.98]"
+              >
+                <Settings className="w-4 h-4 text-amber-400 shrink-0" />
+                <span>Настройки</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setHudMenuOpen(false);
+                  setStoryOpen(true);
+                }}
+                className="w-full px-3 py-2.5 rounded-xl bg-zinc-900/90 hover:bg-zinc-800 text-zinc-100 text-xs font-semibold flex items-center gap-2.5 active:scale-[0.98]"
+              >
+                <Clapperboard className="w-4 h-4 text-cyan-400 shrink-0" />
+                <span>Сюжет</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setHudMenuOpen(false);
+                  setMissionsOpen(true);
+                }}
+                className="w-full px-3 py-2.5 rounded-xl bg-zinc-900/90 hover:bg-zinc-800 text-zinc-100 text-xs font-semibold flex items-center justify-between gap-2 active:scale-[0.98]"
+              >
+                <span className="flex items-center gap-2.5">
+                  <Flag className="w-4 h-4 text-red-400 shrink-0" />
+                  <span>Миссии</span>
+                </span>
+                <span className="font-mono-num text-[11px] text-amber-300">
+                  {hud.completedMissions.length}/{MISSIONS.length}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setHudMenuOpen(false);
+                  toggleFullscreen();
+                }}
+                className="w-full px-3 py-2.5 rounded-xl bg-zinc-900/90 hover:bg-zinc-800 text-zinc-100 text-xs font-semibold flex items-center gap-2.5 active:scale-[0.98]"
+              >
+                <Maximize2 className="w-4 h-4 text-zinc-300 shrink-0" />
+                <span>Полный экран</span>
+              </button>
+            </div>
+          )}
 
           <div className="px-2 py-0.5 rounded-lg bg-zinc-950/75 text-[10px] lg:text-[11px] text-zinc-200 font-medium flex items-center gap-1.5 max-w-[190px] sm:max-w-[260px] lg:max-w-none truncate">
             {hud.insideBuildingName ? (

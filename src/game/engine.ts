@@ -258,6 +258,31 @@ interface MissionEnemy {
   alive: boolean;
 }
 
+type WorldCrimeKind = 'carjack' | 'robbery' | 'cop_attack';
+
+interface WorldCrimeEvent {
+  kind: WorldCrimeKind;
+  rig: CharacterRig;
+  marker: THREE.Mesh;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vz: number;
+  yaw: number;
+  hp: number;
+  timer: number;
+  phase: 'approach' | 'commit' | 'flee';
+  phaseTimer: number;
+  fireCooldown: number;
+  targetVehicle: VehicleEntity | null;
+  targetOfficer: PoliceOfficer | null;
+  shopX: number;
+  shopZ: number;
+  shopName: string;
+}
+
+
 interface PickupEntity {
   mesh: THREE.Group;
   type: 'cash' | 'health' | 'armor' | 'bribe' | 'ammo';
@@ -511,6 +536,8 @@ export class GameEngine {
   private pendingDispatchStars = 0;
   private omonDispatchTimer = 0;
   private armyDispatchTimer = 0;
+  private worldCrimeTimer = 18;
+  private worldCrime: WorldCrimeEvent | null = null;
   private playerKnockbackTimer = 0;
   private playerKbVx = 0;
   private playerKbVz = 0;
@@ -795,8 +822,8 @@ export class GameEngine {
     this.sunLight.shadow.camera.right = d;
     this.sunLight.shadow.camera.top = d;
     this.sunLight.shadow.camera.bottom = -d;
-    this.sunLight.shadow.bias = -0.00035;
-    this.sunLight.shadow.normalBias = 0.022;
+    this.sunLight.shadow.bias = -0.00085;
+    this.sunLight.shadow.normalBias = 0.08;
     this.sunLight.shadow.radius = 2.6;
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
@@ -1170,11 +1197,12 @@ export class GameEngine {
       }
     });
 
-    // Spawn 4 Active Municipal Route Buses driving real schedules & stopping at bus stops!
-    const busSpawns: { routeIdx: number; wpIdx: number; color: number }[] = [
-      { routeIdx: 0, wpIdx: 0, color: 0x0284c7 },
-      { routeIdx: 0, wpIdx: 5, color: 0x0ea5e9 },
-      { routeIdx: 1, wpIdx: 0, color: 0x16a34a },
+    // Spawn 5 Active Municipal Route Buses driving real schedules & stopping at bus stops!
+    const busSpawns: { routeIdx: number; wpIdx: number; color: number; offsetAlong?: number }[] = [
+      { routeIdx: 1, wpIdx: 0, color: 0x16a34a, offsetAlong: 185 }, // Right along x=40 passing near player spawn (40,46)!
+      { routeIdx: 0, wpIdx: 3, color: 0x0284c7, offsetAlong: 20 },  // Central Square -> Downtown
+      { routeIdx: 0, wpIdx: 0, color: 0x0ea5e9 },
+      { routeIdx: 1, wpIdx: 3, color: 0x22c55e },
       { routeIdx: 2, wpIdx: 0, color: 0xea580c },
     ];
     busSpawns.forEach((bs, idx) => {
@@ -1186,16 +1214,17 @@ export class GameEngine {
       const slen = Math.max(0.01, Math.hypot(sdx, sdz));
       const ux = sdx / slen;
       const uz = sdz / slen;
+      const adv = bs.offsetAlong ? Math.min(bs.offsetAlong, slen - 12) : 0;
       // Right-hand lane offset perpendicular to forward (ux, uz) in Y-up: (-uz, ux)
-      const bx = wp.x - uz * 3.1;
-      const bz = wp.z + ux * 3.1;
+      const bx = wp.x + ux * adv - uz * 3.1;
+      const bz = wp.z + uz * adv + ux * 3.1;
       const yaw = Math.atan2(ux, uz);
       const rig = buildVehicle('bus', bs.color, this.settings.reflections);
       rig.root.position.set(bx, 0, bz);
       rig.root.rotation.y = yaw;
       if (rig.driverMesh) rig.driverMesh.visible = true;
       this.scene.add(rig.root);
-      const ent = this.makeVehicleEntity(110 + idx, 'bus', rig, bx, bz, yaw, true, false, { dx: ux, dz: uz }, 9.0);
+      const ent = this.makeVehicleEntity(110 + idx, 'bus', rig, bx, bz, yaw, true, false, { dx: ux, dz: uz }, 9.5);
       ent.busRouteIdx = bs.routeIdx;
       ent.busWpIdx = (bs.wpIdx + 1) % route.waypoints.length;
       ent.busStopTimer = 0;
@@ -1523,13 +1552,21 @@ export class GameEngine {
       next.radioVolume ?? 0.72
     );
 
-    const maxDpr = this.isMobileViewport ? 1.3 : 2.0;
+    // Real, noticeable render scaling across BOTH mobile and desktop!
+    const w = Math.max(1, this.container.clientWidth);
+    const h = Math.max(1, this.container.clientHeight);
+    const baseDpr = this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, this.isMobileViewport ? 1.85 : 2.0);
     const targetDpr = this.isSoftwareGl
       ? 1
-      : Math.min(maxDpr, window.devicePixelRatio * next.resolutionScale);
-    this.renderer.setPixelRatio(Math.max(0.5, targetDpr));
+      : THREE.MathUtils.clamp(baseDpr * next.resolutionScale, 0.45, this.isMobileViewport ? 2.2 : 2.5);
+    this.renderer.setPixelRatio(targetDpr);
+    this.renderer.setSize(w, h, false);
     if (this.composer) {
-      this.composer.setPixelRatio(Math.max(0.5, targetDpr));
+      this.composer.setPixelRatio(targetDpr);
+      this.composer.setSize(w, h);
+    }
+    if (this.bloomPass) {
+      this.bloomPass.resolution.set(Math.max(1, Math.round(w * targetDpr * 0.5)), Math.max(1, Math.round(h * targetDpr * 0.5)));
     }
 
     if (this.isSoftwareGl || next.shadows === 'off') {
@@ -1539,6 +1576,13 @@ export class GameEngine {
       this.renderer.shadowMap.enabled = true;
       this.sunLight.castShadow = true;
       const mapSize = next.shadows === 'high' ? 2048 : next.shadows === 'medium' ? 1024 : 512;
+      const shadowHalf = next.shadows === 'high' ? 78 : next.shadows === 'medium' ? 56 : 38;
+      this.sunLight.shadow.camera.left = -shadowHalf;
+      this.sunLight.shadow.camera.right = shadowHalf;
+      this.sunLight.shadow.camera.top = shadowHalf;
+      this.sunLight.shadow.camera.bottom = -shadowHalf;
+      this.sunLight.shadow.camera.updateProjectionMatrix();
+      this.sunLight.shadow.radius = next.shadows === 'high' ? 3.0 : next.shadows === 'medium' ? 2.0 : 1.0;
       if (this.sunLight.shadow.mapSize.width !== mapSize) {
         this.sunLight.shadow.mapSize.set(mapSize, mapSize);
         this.sunLight.shadow.map?.dispose();
@@ -1547,14 +1591,20 @@ export class GameEngine {
     }
     this.renderer.shadowMap.needsUpdate = true;
 
-    const farDist = next.drawDistance === 'near' ? 190 : next.drawDistance === 'medium' ? 320 : 620;
+    const detailDistBonus = next.detailQuality === 'high' ? 95 : next.detailQuality === 'medium' ? 0 : -55;
+    const baseFarDist = next.drawDistance === 'near' ? 165 : next.drawDistance === 'medium' ? 300 : 620;
+    const farDist = Math.max(120, baseFarDist + detailDistBonus);
     this.camera.far = farDist;
     this.camera.updateProjectionMatrix();
     this.skyDome.scale.setScalar(Math.max(110, farDist * 0.55));
-    const cullR = farDist + 85;
+    const cullR = farDist + (next.detailQuality === 'high' ? 110 : next.detailQuality === 'medium' ? 60 : 20);
     this.farCullDistSq = cullR * cullR;
 
+    // 3-tier detailQuality: low hides secondary clutter, medium shows clutter, high boosts birds/full props/crisp shadows
     this.world.detailGroup.visible = next.detailQuality !== 'low';
+    if (this.birdsMesh) {
+      this.birdsMesh.visible = next.detailQuality === 'high';
+    }
     this.rainPoints.visible = next.weather === 'rain';
 
     const weatherFogBoost = next.weather === 'foggy' ? 0.0042 : next.weather === 'rain' ? 0.0022 : 0;
@@ -1690,11 +1740,17 @@ export class GameEngine {
       v.rig.headlightMat.emissiveIntensity = next.timeOfDay === 'night' ? 2.6 : 0.65;
     }
 
-    const maxTraffic = next.trafficDensity === 'low' ? 18 : next.trafficDensity === 'medium' ? 30 : 42;
-    const maxPeds = next.trafficDensity === 'low' ? 22 : next.trafficDensity === 'medium' ? 38 : 54;
+    const maxTraffic = next.trafficDensity === 'low' ? 16 : next.trafficDensity === 'medium' ? 28 : 42;
+    const maxPeds = next.trafficDensity === 'low' ? 18 : next.trafficDensity === 'medium' ? 36 : 56;
 
     let trafficIdx = 0;
     for (const v of this.vehicles) {
+      // ALWAYS keep active route buses running regardless of traffic density slider!
+      if (v.kind === 'bus' && v.busRouteIdx !== undefined) {
+        v.active = true;
+        v.rig.root.visible = true;
+        continue;
+      }
       if (v.isTraffic && v !== this.currentVehicle) {
         v.active = trafficIdx < maxTraffic;
         v.rig.root.visible = v.active;
@@ -1905,6 +1961,9 @@ export class GameEngine {
           this.hitMissionEnemy(en, dmg);
         }
       }
+      if (this.worldCrime && Math.hypot(this.worldCrime.x - hitX, this.worldCrime.z - hitZ) < range + 0.4) {
+        this.damageWorldCriminal(dmg);
+      }
       if (this.boss && this.boss.alive && Math.hypot(this.boss.x - hitX, this.boss.z - hitZ) < range + 0.9) {
         this.hitGiantBoss(dmg, dirX * 2.5, dirZ * 2.5);
       }
@@ -1930,8 +1989,12 @@ export class GameEngine {
     const gunSpec = specs[this.weapon];
     this.attackCooldown = gunSpec.cd;
     this.audio.playGunshot(this.weapon);
-    // Firing in the air builds heat gradually instead of instantly spawning police stars
-    this.addCrimeHeat(gunSpec.heat, false);
+    // Immediate police reaction if any officer or patrol car sees or HEARS gunfire nearby!
+    if (this.isPoliceSeeingPlayer(44) || this.isPoliceNearby(52)) {
+      this.reportCrime(1, true);
+    } else {
+      this.addCrimeHeat(gunSpec.heat * 2.2, false);
+    }
 
     this.pyaw = this.camYaw + Math.PI;
     // Align muzzle right at the protagonist's raised right-hand barrel tip
@@ -2082,6 +2145,11 @@ export class GameEngine {
           this.showToast(`Угон: ${VEHICLE_SPECS[nearest.kind].name}!`);
         } else {
           this.ejectAndHandleDriver(nearest);
+          if (this.isPoliceSeeingPlayer(40) || this.isPoliceNearby(26)) {
+            this.reportCrime(1, true);
+          } else {
+            this.addCrimeHeat(45, false);
+          }
         }
       } else {
         this.showToast(VEHICLE_SPECS[nearest.kind].name);
@@ -3789,10 +3857,10 @@ export class GameEngine {
 
   private addCrimeHeat(amount: number, forcePoliceSpot: boolean): void {
     if (this.wantedLevel >= 5) return;
-    const copSees = forcePoliceSpot || this.isPoliceSeeingPlayer(34);
-    const mult = copSees ? 0.9 : 0.28;
+    const copSees = forcePoliceSpot || this.isPoliceSeeingPlayer(42);
+    const mult = copSees ? 1.45 : 0.45;
     this.crimeHeat += amount * mult;
-    const threshold = this.wantedLevel === 0 ? 180 : 230 + this.wantedLevel * 85;
+    const threshold = this.wantedLevel === 0 ? (copSees ? 65 : 140) : 165 + this.wantedLevel * 75;
     if (this.crimeHeat >= threshold) {
       this.crimeHeat = 0;
       if (this.wantedGainCooldown <= 0) {
@@ -3833,8 +3901,8 @@ export class GameEngine {
     if (this.wantedLevel >= 5) return;
     if (this.wantedGainCooldown > 0) return;
 
-    // 1. Only add a star if a police officer/cruiser DIRECTLY SEES you commit the crime!
-    if (forcePoliceSpot || this.isPoliceSeeingPlayer(34)) {
+    // 1. Add a star immediately if a police officer/cruiser sees or hears the crime!
+    if (forcePoliceSpot || this.isPoliceSeeingPlayer(42)) {
       this.addWanted(stars, false);
       if (this.wantedLevel < 3) {
         this.showToast('Полиция заметила преступление!');
@@ -3909,6 +3977,11 @@ export class GameEngine {
       this.showToast('Вызов полиции предотвращён!');
     }
 
+    // Police immediately react when witnessing ANY assault or hit-and-run on a civilian!
+    if (this.isPoliceSeeingPlayer(42) || this.isPoliceNearby(28)) {
+      this.reportCrime(1, true);
+    }
+
     if (ped.hp > 0 && ped.hp < 70) {
       ped.traumaState = 'injured';
       // Mild injuries can still trigger an alert for medical response if severe
@@ -3972,6 +4045,20 @@ export class GameEngine {
       off.tumbleSign = Math.random() < 0.5 ? 1 : -1;
     }
 
+    // Attacking or shooting ANY police/OMON/Army unit immediately triggers wanted level & pursuit!
+    this.lastKnownPlayerX = this.px;
+    this.lastKnownPlayerZ = this.pz;
+    this.hasPoliceVisual = true;
+    this.policeLostVisualTimer = 0;
+    if (this.wantedLevel === 0) {
+      this.addWanted(1, false);
+      this.showToast('Нападение на полицию! Вы в розыске!');
+    } else if (off.hp <= 0) {
+      this.addCrimeHeat(off.tier === 'army' ? 120 : off.tier === 'omon' ? 100 : 85, true);
+    } else {
+      this.addCrimeHeat(28, true);
+    }
+
     if (off.hp <= 0) {
       off.active = false;
       off.rig.root.visible = false;
@@ -3980,7 +4067,6 @@ export class GameEngine {
       const bounty = off.tier === 'army' ? 220 : off.tier === 'omon' ? 160 : 100;
       this.cash += bounty;
       this.audio.playPickup();
-      this.addCrimeHeat(off.tier === 'army' ? 95 : off.tier === 'omon' ? 80 : 65, true);
     }
   }
 
@@ -4111,6 +4197,228 @@ export class GameEngine {
     return { x: nx, z: nz, hit };
   }
 
+  /**
+   * True multi-wheel & bumper OBB footprint collision resolver for vehicles.
+   * Checks front/rear bumpers, chassis center, and all 4 wheel corners against solid world colliders
+   * so neither bumpers nor wheels ever clip into buildings, walls, poles, or props.
+   * Also returns the averaged outward collision normal for realistic frontal-angle crash physics.
+   */
+  private resolveVehicleColliders(
+    x: number,
+    z: number,
+    yaw: number,
+    spec: { width: number; length: number; wheelBase: number },
+    entityY = 0
+  ): { x: number; z: number; hit: boolean; normalX: number; normalZ: number } {
+    let nx = THREE.MathUtils.clamp(x, this.world.cityBounds.minX, this.world.cityBounds.maxX);
+    let nz = THREE.MathUtils.clamp(z, this.world.cityBounds.minZ, this.world.cityBounds.maxZ);
+    let hit = nx !== x || nz !== z;
+    let sumNx = nx !== x ? Math.sign(nx - x) : 0;
+    let sumNz = nz !== z ? Math.sign(nz - z) : 0;
+
+    const fx = Math.sin(yaw);
+    const fz = Math.cos(yaw);
+    const rx = Math.cos(yaw);
+    const rz = -Math.sin(yaw);
+    const halfL = spec.length * 0.5;
+    const halfW = spec.width * 0.5;
+    const axleHalf = Math.min(halfL * 0.72, spec.wheelBase * 0.52);
+    const wheelOffW = Math.max(0.42, halfW - 0.12);
+    const wheelR = Math.max(0.46, Math.min(0.68, spec.width * 0.28));
+
+    // Sample 7 overlapping circles covering the full vehicle footprint including all 4 wheels & both bumpers!
+    const samples: [number, number, number][] = [
+      [0, 0, Math.min(halfW, 1.05)],                     // chassis center
+      [fx * (halfL - 0.48), fz * (halfL - 0.48), Math.min(halfW * 0.88, 0.92)],   // front bumper
+      [-fx * (halfL - 0.48), -fz * (halfL - 0.48), Math.min(halfW * 0.88, 0.92)], // rear bumper
+      [fx * axleHalf + rx * wheelOffW, fz * axleHalf + rz * wheelOffW, wheelR],   // front-left wheel
+      [fx * axleHalf - rx * wheelOffW, fz * axleHalf - rz * wheelOffW, wheelR],   // front-right wheel
+      [-fx * axleHalf + rx * wheelOffW, -fz * axleHalf + rz * wheelOffW, wheelR], // rear-left wheel
+      [-fx * axleHalf - rx * wheelOffW, -fz * axleHalf - rz * wheelOffW, wheelR], // rear-right wheel
+    ];
+
+    const CELL = 32;
+    const maxReach = Math.hypot(halfL, halfW) + 1.0;
+    const x0 = Math.floor((nx - maxReach) / CELL);
+    const x1 = Math.floor((nx + maxReach) / CELL);
+    const z0 = Math.floor((nz - maxReach) / CELL);
+    const z1 = Math.floor((nz + maxReach) / CELL);
+    const checked = this.colliderChecked;
+    checked.clear();
+
+    const nearby: BoxCollider[] = [];
+    for (let gx = x0; gx <= x1; gx++) {
+      for (let gz = z0; gz <= z1; gz++) {
+        const list = this.colliderGrid.get(this.cellKey(gx, gz));
+        if (!list) continue;
+        for (let i = 0; i < list.length; i++) {
+          const c = list[i];
+          if (checked.has(c)) continue;
+          checked.add(c);
+          const minY = c.minY ?? 0;
+          const maxY = c.maxY ?? c.height;
+          if (entityY + 1.9 <= minY || entityY >= maxY - 0.1) continue;
+          nearby.push(c);
+        }
+      }
+    }
+
+    if (nearby.length > 0) {
+      // Two light relaxation passes prevent corner tunneling at high speed
+      for (let pass = 0; pass < 2; pass++) {
+        for (let si = 0; si < samples.length; si++) {
+          const [ox, oz, rad] = samples[si];
+          const rSq = rad * rad;
+          const px = nx + ox;
+          const pz = nz + oz;
+          for (let ci = 0; ci < nearby.length; ci++) {
+            const c = nearby[ci];
+            const closestX = THREE.MathUtils.clamp(px, c.minX, c.maxX);
+            const closestZ = THREE.MathUtils.clamp(pz, c.minZ, c.maxZ);
+            const dx = px - closestX;
+            const dz = pz - closestZ;
+            const distSq = dx * dx + dz * dz;
+            if (distSq < rSq) {
+              hit = true;
+              const dist = Math.sqrt(distSq);
+              let ux: number;
+              let uz: number;
+              let push: number;
+              if (dist > 0.0001) {
+                ux = dx / dist;
+                uz = dz / dist;
+                push = rad - dist;
+              } else {
+                // Sample penetrated inside AABB — push out along shallowest axis!
+                const dL = px - c.minX;
+                const dR = c.maxX - px;
+                const dT = pz - c.minZ;
+                const dB = c.maxZ - pz;
+                const m = Math.min(dL, dR, dT, dB);
+                if (m === dL) { ux = -1; uz = 0; push = dL + rad; }
+                else if (m === dR) { ux = 1; uz = 0; push = dR + rad; }
+                else if (m === dT) { ux = 0; uz = -1; push = dT + rad; }
+                else { ux = 0; uz = 1; push = dB + rad; }
+              }
+              nx += ux * push;
+              nz += uz * push;
+              sumNx += ux;
+              sumNz += uz;
+            }
+          }
+        }
+      }
+    }
+
+    const nLen = Math.hypot(sumNx, sumNz);
+    return {
+      x: nx,
+      z: nz,
+      hit,
+      normalX: nLen > 0.001 ? sumNx / nLen : 0,
+      normalZ: nLen > 0.001 ? sumNz / nLen : 0,
+    };
+  }
+
+  /**
+   * Analytical 3D ray-vs-AABB camera occlusion so the camera NEVER clips through buildings or walls.
+   */
+  private resolveCameraOcclusion(
+    targetX: number,
+    targetY: number,
+    targetZ: number,
+    goalX: number,
+    goalY: number,
+    goalZ: number
+  ): { x: number; y: number; z: number } {
+    const dx = goalX - targetX;
+    const dy = goalY - targetY;
+    const dz = goalZ - targetZ;
+    const fullLen = Math.hypot(dx, dy, dz);
+    if (fullLen < 0.35) return { x: goalX, y: goalY, z: goalZ };
+
+    const CELL = 32;
+    const x0 = Math.floor((Math.min(targetX, goalX) - 1) / CELL);
+    const x1 = Math.floor((Math.max(targetX, goalX) + 1) / CELL);
+    const z0 = Math.floor((Math.min(targetZ, goalZ) - 1) / CELL);
+    const z1 = Math.floor((Math.max(targetZ, goalZ) + 1) / CELL);
+    const checked = this.colliderChecked;
+    checked.clear();
+
+    let bestT = 1.0;
+    const invDx = Math.abs(dx) > 1e-5 ? 1 / dx : 0;
+    const invDy = Math.abs(dy) > 1e-5 ? 1 / dy : 0;
+    const invDz = Math.abs(dz) > 1e-5 ? 1 / dz : 0;
+    const pad = 0.24;
+
+    for (let gx = x0; gx <= x1; gx++) {
+      for (let gz = z0; gz <= z1; gz++) {
+        const list = this.colliderGrid.get(this.cellKey(gx, gz));
+        if (!list) continue;
+        for (let i = 0; i < list.length; i++) {
+          const c = list[i];
+          if (checked.has(c)) continue;
+          checked.add(c);
+          if (c.kind === 'vehicleOnly') continue;
+          const minY = (c.minY ?? 0);
+          const maxY = (c.maxY ?? c.height);
+          if (maxY - minY < 1.5) continue;
+
+          // Slab intersection with slight outward pad so lens stays cleanly clear of wall faces
+          let tmin = 0;
+          let tmax = bestT;
+
+          if (invDx !== 0) {
+            let tx1 = (c.minX - pad - targetX) * invDx;
+            let tx2 = (c.maxX + pad - targetX) * invDx;
+            if (tx1 > tx2) { const tmp = tx1; tx1 = tx2; tx2 = tmp; }
+            tmin = Math.max(tmin, tx1);
+            tmax = Math.min(tmax, tx2);
+            if (tmin > tmax) continue;
+          } else if (targetX < c.minX - pad || targetX > c.maxX + pad) {
+            continue;
+          }
+
+          if (invDz !== 0) {
+            let tz1 = (c.minZ - pad - targetZ) * invDz;
+            let tz2 = (c.maxZ + pad - targetZ) * invDz;
+            if (tz1 > tz2) { const tmp = tz1; tz1 = tz2; tz2 = tmp; }
+            tmin = Math.max(tmin, tz1);
+            tmax = Math.min(tmax, tz2);
+            if (tmin > tmax) continue;
+          } else if (targetZ < c.minZ - pad || targetZ > c.maxZ + pad) {
+            continue;
+          }
+
+          if (invDy !== 0) {
+            let ty1 = (minY - targetY) * invDy;
+            let ty2 = (maxY + 0.15 - targetY) * invDy;
+            if (ty1 > ty2) { const tmp = ty1; ty1 = ty2; ty2 = tmp; }
+            tmin = Math.max(tmin, ty1);
+            tmax = Math.min(tmax, ty2);
+            if (tmin > tmax) continue;
+          } else if (targetY < minY || targetY > maxY + 0.15) {
+            continue;
+          }
+
+          if (tmin > 0.04 && tmin < bestT) {
+            bestT = tmin;
+          }
+        }
+      }
+    }
+
+    if (bestT < 1.0) {
+      const safeT = Math.max(0.18, bestT - 0.35 / fullLen);
+      return {
+        x: targetX + dx * safeT,
+        y: Math.max(this.py + 0.75, targetY + dy * safeT),
+        z: targetZ + dz * safeT,
+      };
+    }
+    return { x: goalX, y: goalY, z: goalZ };
+  }
+
   private spawnSmokePuff(
     x: number,
     y: number,
@@ -4211,7 +4519,7 @@ export class GameEngine {
     this.camShakeMag = 0.65;
     // Heavy windshield crash deals near-lethal direct HP damage (~78-94 HP)
     if (this.armor > 0) this.armor = Math.max(0, this.armor - 15);
-    const crashDmg = Math.round(THREE.MathUtils.clamp(78 + (impactSpeed - 19.5) * 0.85, 78, 94));
+    const crashDmg = Math.round(THREE.MathUtils.clamp(78 + (impactSpeed - 22.0) * 0.85, 78, 94));
     this.takeDamage(crashDmg, true);
     this.showToast(`ВЫЛЕТ ЧЕРЕЗ ЛОБОВОЕ СТЕКЛО! -${crashDmg} HP`);
     return true;
@@ -5059,24 +5367,48 @@ export class GameEngine {
 
     const nextX = v.x + v.vx * dt;
     const nextZ = v.z + v.vz * dt;
-    const col = this.resolveCircleColliders(nextX, nextZ, spec.width * 0.65, true);
+    const col = this.resolveVehicleColliders(nextX, nextZ, v.yaw, spec, v.y);
     v.x = col.x;
     v.z = col.z;
     if (col.hit) {
       const wallImpactSpd = Math.hypot(v.vx, v.vz);
-      if (wallImpactSpd > 8.5) {
-        const wallDmg = (wallImpactSpd - 8.0) * (1500 / massKg) * 1.15;
-        this.damageVehicle(v, wallDmg, vForward >= 0 ? 'front' : 'rear');
-        if (wallImpactSpd >= 19.5 && vForward > 14.0 && this.ejectPlayerThroughWindshield(v, wallImpactSpd)) {
+      // True frontal alignment against collision normal (cos(38°) ≈ 0.788) — side scrapes & rear impacts NEVER eject!
+      const fwdDot = -(newFwdX * col.normalX + newFwdZ * col.normalZ);
+      const frontalImpactSpd = -(v.vx * col.normalX + v.vz * col.normalZ);
+      const isFrontalHit = fwdDot >= 0.788;
+      // Only damage the car on genuine impacts into the wall normal — gentle wall grazing deals zero damage!
+      if (wallImpactSpd > 8.5 && frontalImpactSpd > 4.2) {
+        const wallDmg = (frontalImpactSpd - 4.0) * (1500 / massKg) * 1.1;
+        const side: 'front' | 'rear' | 'all' = fwdDot > 0.45 ? 'front' : fwdDot < -0.45 ? 'rear' : 'all';
+        this.damageVehicle(v, wallDmg, side);
+        if (
+          isFrontalHit &&
+          vForward >= 21.0 &&
+          frontalImpactSpd >= 18.0 &&
+          this.ejectPlayerThroughWindshield(v, frontalImpactSpd)
+        ) {
           v.vx *= -0.18;
           v.vz *= -0.18;
           v.suspVel -= 3.6;
           return;
         }
-        v.vx *= -0.32;
-        v.vz *= -0.32;
-        v.suspVel -= 2.8;
+        // Slide cleanly along wall tangent while bouncing slightly off the normal
+        const vn = v.vx * col.normalX + v.vz * col.normalZ;
+        v.vx -= col.normalX * vn * 1.25;
+        v.vz -= col.normalZ * vn * 1.25;
+        v.vx *= 0.78;
+        v.vz *= 0.78;
+        v.suspVel -= 2.2;
         this.audio.playCrash();
+      } else {
+        // Gentle touch or side scrape: slide smoothly along wall with zero phantom damage
+        const vn = v.vx * col.normalX + v.vz * col.normalZ;
+        if (vn < 0) {
+          v.vx -= col.normalX * vn * 1.05;
+          v.vz -= col.normalZ * vn * 1.05;
+        }
+        v.vx *= 0.96;
+        v.vz *= 0.96;
       }
     }
 
@@ -5300,6 +5632,10 @@ export class GameEngine {
       }
     }
     if (this.boss && this.boss.alive && Math.hypot(this.boss.x - v.x, this.boss.z - v.z) < 2.7 && absFwd > 4) {
+      const bdx = this.boss.x - v.x;
+      const bdz = this.boss.z - v.z;
+      const bLen = Math.max(0.01, Math.hypot(bdx, bdz));
+      const bossFwdDot = (bdx / bLen) * newFwdX + (bdz / bLen) * newFwdZ;
       const hitDmg = Math.min(140, absFwd * 3.8);
       this.hitGiantBoss(hitDmg, newFwdX * 8, newFwdZ * 8);
       // Giant boss barely budges and slams back against lighter cars!
@@ -5307,7 +5643,7 @@ export class GameEngine {
       v.vz *= -0.35;
       v.suspVel -= 3.2;
       this.damageVehicle(v, 10, 'front');
-      if (absFwd >= 19.5 && vForward > 14.0 && this.ejectPlayerThroughWindshield(v, absFwd)) {
+      if (bossFwdDot >= 0.788 && vForward >= 21.0 && absFwd >= 20.0 && this.ejectPlayerThroughWindshield(v, absFwd)) {
         v.vx *= -0.18;
         v.vz *= -0.18;
         return;
@@ -5672,7 +6008,7 @@ export class GameEngine {
             v.vz = THREE.MathUtils.damp(v.vz, desiredVz, 5.2, dt);
             const nx = v.x + v.vx * dt;
             const nz = v.z + v.vz * dt;
-            const res = this.resolveCircleColliders(nx, nz, probeRadius, true);
+            const res = this.resolveVehicleColliders(nx, nz, v.yaw, VEHICLE_SPECS[v.kind], v.y);
             v.x = res.x;
             v.z = res.z;
             if (res.hit) {
@@ -6233,6 +6569,20 @@ export class GameEngine {
           }
         }
 
+        // Enforce multi-wheel OBB solid world collision on nearby traffic & buses too!
+        if (distPlayer < 95) {
+          const tCol = this.resolveVehicleColliders(v.x, v.z, v.yaw, VEHICLE_SPECS[v.kind], v.y);
+          if (tCol.hit) {
+            v.x = tCol.x;
+            v.z = tCol.z;
+            const vn = v.vx * tCol.normalX + v.vz * tCol.normalZ;
+            if (vn < 0) {
+              v.vx -= tCol.normalX * vn;
+              v.vz -= tCol.normalZ * vn;
+            }
+          }
+        }
+
         // Axle-sampled slope pitch so traffic & buses smoothly ride the sloped Grand Bay Bridge!
         if (distPlayer < 95) {
           const halfWb = VEHICLE_SPECS[v.kind].wheelBase * 0.5;
@@ -6735,8 +7085,6 @@ export class GameEngine {
     // 3. Player on foot vs Vehicles: exact OBB bounds & closing impact speed (NO lethal touch bugs!)
     if (this.playerVehicleHitGraceTimer > 0) this.playerVehicleHitGraceTimer -= dt;
     if (!this.currentVehicle && !this.activeCutscene && this.wastedTimer <= 0 && this.bustedTimer <= 0) {
-      const pVx = this.playerKnockbackTimer > 0 ? this.playerKbVx : this.playerMoveDirX * this.playerSpeedFoot;
-      const pVz = this.playerKnockbackTimer > 0 ? this.playerKbVz : this.playerMoveDirZ * this.playerSpeedFoot;
       const pR = 0.44;
       for (const v of activeVehicles) {
         const spec = VEHICLE_SPECS[v.kind];
@@ -6778,34 +7126,37 @@ export class GameEngine {
         this.pz = safePos.z;
 
         const vSpd = Math.hypot(v.vx, v.vz);
-        const relClosing = (v.vx - pVx) * nx + (v.vz - pVz) * nz;
+        // Require the VEHICLE ITSELF to be moving fast into the player (eliminates phantom damage when touching parked/slow/side-brushing cars!)
+        const carOnlyClosing = v.vx * nx + v.vz * nz;
         const isFriendlyCab = v === this.clientTaxi.vehicle && this.clientTaxi.stage === 'approaching';
         const isFriendlyBus = v.kind === 'bus' && v.busRouteIdx !== undefined && vSpd < 9.5;
 
-        // Only deal real hit damage on actual high-speed impacts (> 6.2 m/s ~ 22 km/h closing!)
+        // Require same elevation AND the VEHICLE ITSELF driving fast directly toward the player!
+        const sameHeight = Math.abs(this.py - v.y) < 2.2;
         if (
+          sameHeight &&
           !isFriendlyCab &&
           !isFriendlyBus &&
-          relClosing > 6.2 &&
-          vSpd > 6.2 &&
+          carOnlyClosing > 7.2 &&
+          vSpd > 8.0 &&
           this.playerVehicleHitGraceTimer <= 0 &&
           this.playerKnockbackTimer <= 0.1
         ) {
           const massMult = THREE.MathUtils.clamp(Math.sqrt(spec.mass / 1500), 0.78, 1.45);
-          const dmg = Math.round(THREE.MathUtils.clamp((relClosing - 5.5) * 3.0 * massMult, 8, 56));
-          const launch = THREE.MathUtils.clamp(relClosing * 0.68 * massMult, 5.5, 16.0);
+          const dmg = Math.round(THREE.MathUtils.clamp((carOnlyClosing - 5.5) * 3.0 * massMult, 8, 56));
+          const launch = THREE.MathUtils.clamp(carOnlyClosing * 0.68 * massMult, 5.5, 16.0);
           const vDirX = v.vx / Math.max(0.1, vSpd);
           const vDirZ = v.vz / Math.max(0.1, vSpd);
 
           this.playerKbVx = vDirX * launch * 0.65 + nx * launch * 0.45;
           this.playerKbVz = vDirZ * launch * 0.65 + nz * launch * 0.45;
-          this.pvy = Math.max(this.pvy, relClosing > 12 ? 5.2 : 3.4);
+          this.pvy = Math.max(this.pvy, carOnlyClosing > 12 ? 5.2 : 3.4);
           this.pGrounded = false;
-          this.playerKnockbackTimer = relClosing > 12 ? 1.2 : 0.75;
+          this.playerKnockbackTimer = carOnlyClosing > 12 ? 1.2 : 0.75;
           this.playerVehicleHitGraceTimer = 1.25;
           this.playerTumbleSign = Math.random() < 0.5 ? 1 : -1;
           this.takeDamage(dmg);
-          this.damageVehicle(v, Math.min(3.5, relClosing * 0.18), 'front');
+          this.damageVehicle(v, Math.min(3.5, carOnlyClosing * 0.18), 'front');
           this.audio.playCrash();
           this.spawnSmokePuff(this.px, this.py + 0.55, this.pz, 0xd4d4d8, 0.34, 0.44);
           this.showToast(`Вас сбила машина! -${dmg} HP`);
@@ -7113,6 +7464,12 @@ export class GameEngine {
             }
           }
         }
+        if (!remove && this.worldCrime) {
+          if (Math.hypot(this.worldCrime.x - b.mesh.position.x, this.worldCrime.z - b.mesh.position.z) < 0.95) {
+            this.damageWorldCriminal(b.dmg);
+            remove = true;
+          }
+        }
         if (!remove && this.boss && this.boss.alive) {
           if (Math.hypot(this.boss.x - b.mesh.position.x, this.boss.z - b.mesh.position.z) < 1.35) {
             const isHead = b.mesh.position.y > 2.35;
@@ -7128,6 +7485,9 @@ export class GameEngine {
           if (b.fromEnemy && v === this.currentVehicle) continue;
           if (Math.hypot(v.x - b.mesh.position.x, v.z - b.mesh.position.z) < VEHICLE_SPECS[v.kind].width * 0.72) {
             this.damageVehicle(v, b.dmg * 0.28, 'all');
+            if (!b.fromEnemy && v.isPolice) {
+              this.reportCrime(1, true);
+            }
             this.spawnSmokePuff(b.mesh.position.x, 0.9, b.mesh.position.z, 0xfef08a, 0.16, 0.18);
             remove = true;
             break;
@@ -7346,7 +7706,14 @@ export class GameEngine {
       }
     }
 
-    this.camera.position.lerp(_camGoal, 1 - Math.exp((aiming ? -18 : -12) * dt));
+    // Raycast camera-to-player line against solid buildings & walls so you NEVER see through walls!
+    const occFocusX = this.px;
+    const occFocusY = focusY;
+    const occFocusZ = this.pz;
+    const occ = this.resolveCameraOcclusion(occFocusX, occFocusY, occFocusZ, _camGoal.x, _camGoal.y, _camGoal.z);
+    _camGoal.set(occ.x, occ.y, occ.z);
+
+    this.camera.position.lerp(_camGoal, 1 - Math.exp((aiming ? -20 : -14) * dt));
     _lookVec.copy(_camTarget);
     this.camera.lookAt(_lookVec);
 
@@ -7531,6 +7898,9 @@ export class GameEngine {
       if (en.alive) {
         blips.push({ x: en.x, z: en.z, type: 'enemy' });
       }
+    }
+    if (this.worldCrime) {
+      blips.push({ x: this.worldCrime.x, z: this.worldCrime.z, type: 'enemy' });
     }
     let witnessCallProgress = 0;
     for (const p of this.peds) {
@@ -7881,6 +8251,7 @@ export class GameEngine {
     this.updateTrafficAndPolice(dt);
     this.updatePedestriansAndEnemies(dt);
     this.updateGiantBoss(dt);
+    this.updateWorldCrimeEvents(dt);
     this.updateAmbulanceEms(dt);
     this.resolveWorldSolidCollisions(dt);
     this.updatePickupsBulletsAndMissions(dt);
@@ -8091,7 +8462,8 @@ export class GameEngine {
               this.orderCrashCount++;
               this.showToast('Осторожнее на дороге — клиент в салоне!');
             }
-            if (sideA === 'front' && closing >= 21.0) {
+            // Realistic frontal-angle windshield ejection (±38° cone, high speed & head-on Δv)
+            if (aDot >= 0.788 && closing >= 22.0 && Math.hypot(a.vx, a.vz) >= 18.0) {
               this.ejectPlayerThroughWindshield(a, closing);
             }
           }
@@ -8101,6 +8473,269 @@ export class GameEngine {
 
     a.rig.root.position.set(a.x, a.y, a.z);
     b.rig.root.position.set(b.x, b.y, b.z);
+  }
+
+  private clearWorldCrime(): void {
+    if (!this.worldCrime) return;
+    this.scene.remove(this.worldCrime.rig.root);
+    this.scene.remove(this.worldCrime.marker);
+    this.worldCrime = null;
+  }
+
+  private damageWorldCriminal(dmg: number): void {
+    const ev = this.worldCrime;
+    if (!ev) return;
+    ev.hp -= dmg;
+    if (ev.hp <= 0) {
+      const rx = ev.x;
+      const rz = ev.z;
+      this.spawnSmokePuff(rx, 0.9, rz, 0xfef08a, 0.35, 0.35);
+      this.clearWorldCrime();
+      this.cash += 250;
+      this.audio.playPickup();
+      this.showToast('Преступник обезврежен! Премия +$250');
+    }
+  }
+
+  private spawnWorldCrimeEvent(): void {
+    if (this.worldCrime || this.activeCutscene || this.wastedTimer > 0 || this.bustedTimer > 0) return;
+
+    const kinds: WorldCrimeKind[] = ['carjack', 'robbery', 'cop_attack'];
+    const kind = kinds[Math.floor(Math.random() * kinds.length)];
+
+    let spawnX = this.px + (Math.random() < 0.5 ? 1 : -1) * (28 + Math.random() * 20);
+    let spawnZ = this.pz + (Math.random() < 0.5 ? 1 : -1) * (28 + Math.random() * 20);
+    let targetVehicle: VehicleEntity | null = null;
+    let targetOfficer: PoliceOfficer | null = null;
+    let shopX = 0;
+    let shopZ = 0;
+    let shopName = 'Магазин';
+
+    if (kind === 'carjack') {
+      // Find a nearby active civilian/parked vehicle (not player's car, not a bus/boat)
+      let bestDist = 75;
+      for (const v of this.vehicles) {
+        if (!v.active || v === this.currentVehicle || v.wrecked || v.kind === 'bus' || isBoatKind(v.kind) || v.isPolice) continue;
+        const d = Math.hypot(v.x - this.px, v.z - this.pz);
+        if (d > 16 && d < bestDist) {
+          bestDist = d;
+          targetVehicle = v;
+        }
+      }
+      if (!targetVehicle) return;
+      spawnX = targetVehicle.x + 12 + (Math.random() - 0.5) * 6;
+      spawnZ = targetVehicle.z + 10 + (Math.random() - 0.5) * 6;
+    } else if (kind === 'robbery') {
+      // Pick the closest shop storefront within 120m
+      let bestDist = 120;
+      for (const b of this.world.buildings) {
+        if (!b.serviceType || b.serviceType === 'dealer') continue;
+        const d = Math.hypot(b.centerX - this.px, b.centerZ - this.pz);
+        if (d > 14 && d < bestDist) {
+          bestDist = d;
+          shopX = b.centerX;
+          shopZ = b.centerZ;
+          shopName = b.name;
+        }
+      }
+      if (bestDist >= 120) return;
+      spawnX = shopX + 9 + (Math.random() - 0.5) * 6;
+      spawnZ = shopZ + 9 + (Math.random() - 0.5) * 6;
+    } else {
+      // Find a nearby police officer to assault
+      let bestDist = 90;
+      for (const off of this.policeOfficers) {
+        if (!off.active || off.hp <= 0) continue;
+        const d = Math.hypot(off.x - this.px, off.z - this.pz);
+        if (d < bestDist) {
+          bestDist = d;
+          targetOfficer = off;
+        }
+      }
+      if (!targetOfficer) return;
+      spawnX = targetOfficer.x + (Math.random() < 0.5 ? 12 : -12);
+      spawnZ = targetOfficer.z + (Math.random() < 0.5 ? 12 : -12);
+    }
+
+    const safe = this.resolveCircleColliders(spawnX, spawnZ, 0.5, false);
+    const rig = buildPedestrianMesh(kind === 'robbery' ? 0x18181b : 0x991b1b, 0x09090b);
+    rig.root.position.set(safe.x, Math.max(0, this.world.groundHeightAt(safe.x, safe.z)), safe.z);
+    this.scene.add(rig.root);
+
+    const marker = new THREE.Mesh(
+      new THREE.OctahedronGeometry(0.32, 0),
+      new THREE.MeshBasicMaterial({ color: 0xef4444 })
+    );
+    marker.position.set(safe.x, rig.root.position.y + 2.45, safe.z);
+    this.scene.add(marker);
+
+    this.worldCrime = {
+      kind,
+      rig,
+      marker,
+      x: safe.x,
+      y: rig.root.position.y,
+      z: safe.z,
+      vx: 0,
+      vz: 0,
+      yaw: 0,
+      hp: 85,
+      timer: 42,
+      phase: 'approach',
+      phaseTimer: 0,
+      fireCooldown: 1.0,
+      targetVehicle,
+      targetOfficer,
+      shopX,
+      shopZ,
+      shopName,
+    };
+
+    if (kind === 'carjack') {
+      this.showToast('Сводка: угонщик пытается угнать машину неподалёку!');
+    } else if (kind === 'robbery') {
+      this.showToast(`Сводка: ограбление — ${shopName}!`);
+    } else {
+      this.showToast('Сводка: вооружённое нападение на полицию!');
+    }
+  }
+
+  private updateWorldCrimeEvents(dt: number): void {
+    if (!this.worldCrime) {
+      if (this.activeCutscene || this.isDancing || this.wastedTimer > 0 || this.bustedTimer > 0) return;
+      this.worldCrimeTimer -= dt;
+      if (this.worldCrimeTimer <= 0) {
+        // Rare ambient world crimes: ~38-68 seconds between events
+        this.worldCrimeTimer = 38 + Math.random() * 30;
+        this.spawnWorldCrimeEvent();
+      }
+      return;
+    }
+
+    const ev = this.worldCrime;
+    ev.timer -= dt;
+    if (ev.timer <= 0 || Math.hypot(ev.x - this.px, ev.z - this.pz) > 155) {
+      this.clearWorldCrime();
+      return;
+    }
+
+    let moveX = 0;
+    let moveZ = 0;
+    let speed = 5.4;
+
+    if (ev.kind === 'carjack') {
+      const tv = ev.targetVehicle;
+      if (!tv || !tv.active || tv.wrecked || tv === this.currentVehicle) {
+        ev.phase = 'flee';
+      }
+      if (ev.phase === 'approach' && tv) {
+        const dx = tv.x - ev.x;
+        const dz = tv.z - ev.z;
+        const d = Math.hypot(dx, dz);
+        if (d < 2.8) {
+          ev.phase = 'flee';
+          ev.phaseTimer = 0;
+          // Criminal hijacks the car and speeds off!
+          tv.isTraffic = true;
+          tv.obeysTrafficLaws = false;
+          tv.trafficCruiseScale = 1.65;
+          tv.hasDriver = true;
+          this.audio.playHorn();
+          this.showToast('Угонщик захватил машину и скрывается!');
+          ev.rig.root.visible = false;
+        } else {
+          moveX = dx / d;
+          moveZ = dz / d;
+        }
+      } else if (ev.phase === 'flee' && tv && !tv.wrecked && tv !== this.currentVehicle) {
+        // Follow hijacked car while it speeds away
+        ev.x = tv.x;
+        ev.y = tv.y;
+        ev.z = tv.z;
+        ev.marker.position.set(ev.x, ev.y + 2.75, ev.z);
+        ev.marker.rotation.y += dt * 4.5;
+        return;
+      } else {
+        const dx = ev.x - this.px;
+        const dz = ev.z - this.pz;
+        const len = Math.max(0.01, Math.hypot(dx, dz));
+        moveX = dx / len;
+        moveZ = dz / len;
+      }
+    } else if (ev.kind === 'robbery') {
+      if (ev.phase === 'approach') {
+        const dx = ev.shopX - ev.x;
+        const dz = ev.shopZ - ev.z;
+        const d = Math.hypot(dx, dz);
+        if (d < 4.5) {
+          ev.phase = 'commit';
+          ev.phaseTimer = 5.5;
+          this.audio.playHorn();
+          this.showToast(`Тревога! Грабитель выносит кассу: ${ev.shopName}`);
+        } else {
+          moveX = dx / d;
+          moveZ = dz / d;
+        }
+      } else if (ev.phase === 'commit') {
+        ev.phaseTimer -= dt;
+        speed = 0;
+        if (ev.phaseTimer <= 0) {
+          ev.phase = 'flee';
+          this.showToast('Грабитель выбежал и пытается скрыться!');
+        }
+      } else {
+        const dx = ev.x - ev.shopX;
+        const dz = ev.z - ev.shopZ;
+        const len = Math.max(0.01, Math.hypot(dx, dz));
+        moveX = dx / len;
+        moveZ = dz / len;
+        speed = 6.2;
+      }
+    } else {
+      // cop_attack: shoots at nearby police officer!
+      const off = ev.targetOfficer;
+      if (!off || !off.active || off.hp <= 0) {
+        this.clearWorldCrime();
+        return;
+      }
+      const dx = off.x - ev.x;
+      const dz = off.z - ev.z;
+      const d = Math.hypot(dx, dz);
+      ev.yaw = Math.atan2(dx, dz);
+      if (d > 14) {
+        moveX = dx / d;
+        moveZ = dz / d;
+      } else {
+        speed = 0;
+        ev.fireCooldown -= dt;
+        if (ev.fireCooldown <= 0) {
+          ev.fireCooldown = 1.45;
+          this.audio.playGunshot('pistol');
+          this.spawnSmokePuff(ev.x + Math.sin(ev.yaw) * 0.6, ev.y + 1.35, ev.z + Math.cos(ev.yaw) * 0.6, 0xfef08a, 0.2, 0.2);
+          // Police return fire and take down the offender eventually
+          off.hp = Math.max(15, off.hp - 12);
+          ev.hp -= 16;
+          if (ev.hp <= 0) {
+            this.clearWorldCrime();
+            this.showToast('Полиция обезвредила нападавшего!');
+            return;
+          }
+        }
+      }
+    }
+
+    if (speed > 0 && (Math.abs(moveX) > 0.01 || Math.abs(moveZ) > 0.01)) {
+      const col = this.resolveCircleColliders(ev.x + moveX * speed * dt, ev.z + moveZ * speed * dt, 0.45, false);
+      ev.x = col.x;
+      ev.z = col.z;
+      ev.yaw = Math.atan2(moveX, moveZ);
+    }
+    ev.y = Math.max(0, this.world.groundHeightAt(ev.x, ev.z, ev.y));
+    ev.rig.root.position.set(ev.x, ev.y, ev.z);
+    ev.rig.root.rotation.y = ev.yaw;
+    animateCharacter(ev.rig, speed > 0 ? 0.9 : 0, true, ev.phase === 'commit' ? 0.2 : 0, ev.kind === 'cop_attack' ? 'pistol' : 'fist', this.elapsed, ev.kind === 'cop_attack');
+    ev.marker.position.set(ev.x, ev.y + 2.45 + Math.sin(this.elapsed * 6) * 0.14, ev.z);
+    ev.marker.rotation.y += dt * 4.2;
   }
 
   private initGiantBoss(): void {

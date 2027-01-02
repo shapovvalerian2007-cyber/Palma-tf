@@ -42,20 +42,24 @@ export const Minimap = memo(function Minimap({ hud }: MinimapProps) {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    // 2x Retina backing store for razor-sharp roads and marker glyphs
-    const size = canvas.width; // 224
+    // 4x Retina backing store (448px drawn in crisp 224 logical coords) for razor-sharp roads & markers
+    const logicalSize = 224;
+    const dprScale = canvas.width / logicalSize;
+    const size = logicalSize;
     const half = size / 2;
-    const scale = 0.78; // crisp radar zoom across expanded island
+    const scale = 0.82; // sharper radar zoom around player
 
+    ctx.setTransform(dprScale, 0, 0, dprScale, 0, 0);
+    ctx.imageSmoothingEnabled = true;
     ctx.clearRect(0, 0, size, size);
 
     ctx.save();
     ctx.beginPath();
-    ctx.arc(half, half, half - 4, 0, Math.PI * 2);
+    ctx.arc(half, half, half - 3.5, 0, Math.PI * 2);
     ctx.clip();
 
-    // Rich Ocean Backdrop
-    ctx.fillStyle = '#0c4a6e';
+    // Rich Deep Ocean Backdrop
+    ctx.fillStyle = '#075985';
     ctx.fillRect(0, 0, size, size);
 
     ctx.translate(half, half);
@@ -64,9 +68,9 @@ export const Minimap = memo(function Minimap({ hud }: MinimapProps) {
 
     // 4 Mega-Island Land Plates framed cleanly around Southern Cove Bay
     const drawPlate = (px: number, pz: number, pw: number, pd: number, inset: number) => {
-      ctx.fillStyle = '#d4b475';
+      ctx.fillStyle = '#e2c588';
       ctx.fillRect((px - pw / 2) * scale, (pz - pd / 2) * scale, pw * scale, pd * scale);
-      ctx.fillStyle = '#3f533a';
+      ctx.fillStyle = '#364d32';
       ctx.fillRect(
         (px - (pw - inset) / 2) * scale,
         (pz - (pd - inset) / 2) * scale,
@@ -80,7 +84,7 @@ export const Minimap = memo(function Minimap({ hud }: MinimapProps) {
     drawPlate(62.5, 740, 435, 760, 32);
     drawPlate(1585, -60, 650, 620, 34); // East Industrial Factory Island
 
-    // District Slabs matching world.ts
+    // District Slabs matching world.ts with stronger legibility
     ctx.fillStyle = '#1e293b';
     ctx.fillRect(-310 * scale, -260 * scale, 620 * scale, 440 * scale);
     ctx.fillRect(320 * scale, -830 * scale, 560 * scale, 540 * scale);
@@ -88,9 +92,9 @@ export const Minimap = memo(function Minimap({ hud }: MinimapProps) {
     ctx.fillRect(320 * scale, -170 * scale, 560 * scale, 580 * scale);
 
     // Beverly Woods (Rich Green Estates) & South Quarter
-    ctx.fillStyle = '#365e32';
+    ctx.fillStyle = '#2f5a2b';
     ctx.fillRect(-880 * scale, -830 * scale, 560 * scale, 500 * scale);
-    ctx.fillStyle = '#44403c';
+    ctx.fillStyle = '#3f3b38';
     ctx.fillRect(-130 * scale, 380 * scale, 460 * scale, 460 * scale);
     ctx.fillRect(320 * scale, 380 * scale, 560 * scale, 460 * scale);
 
@@ -104,33 +108,44 @@ export const Minimap = memo(function Minimap({ hud }: MinimapProps) {
     ctx.fillStyle = '#475569';
     ctx.fillRect(134 * scale, 45 * scale, 124 * scale, 178 * scale);
     ctx.fillRect(166 * scale, 216 * scale, 72 * scale, 52 * scale);
-    ctx.fillStyle = '#7c5338';
+    ctx.fillStyle = '#8b5e3c';
     ctx.fillRect(-7 * scale, 180 * scale, 14 * scale, 92 * scale);
     ctx.fillRect(247 * scale, -105.5 * scale, 58 * scale, 11 * scale);
 
     // Central Park
-    ctx.fillStyle = '#3f6a37';
+    ctx.fillStyle = '#3f7637';
     ctx.fillRect(-31 * scale, 49 * scale, 62 * scale, 62 * scale);
 
-    // All roads, highways, bridges & dirt lanes from ROAD_SEGMENTS
+    // Pass 1: crisp dark road curb borders for strong figure-ground contrast
+    ctx.fillStyle = '#0f172a';
+    for (const seg of ROAD_SEGMENTS) {
+      const w = Math.max(5.5, seg.width * scale) + 2.4;
+      if (seg.axis === 'x') {
+        ctx.fillRect(seg.start * scale - 1, (seg.coord - seg.width * 0.5) * scale - 1.2, (seg.end - seg.start) * scale + 2, w);
+      } else {
+        ctx.fillRect((seg.coord - seg.width * 0.5) * scale - 1.2, seg.start * scale - 1, w, (seg.end - seg.start) * scale + 2);
+      }
+    }
+
+    // Pass 2: crisp asphalt surface & lane divider stripes
     for (const seg of ROAD_SEGMENTS) {
       if (seg.kind === 'highway') ctx.fillStyle = '#334155';
-      else if (seg.kind === 'bridge') ctx.fillStyle = '#cbd5e1';
-      else if (seg.kind === 'dirt') ctx.fillStyle = '#8c7051';
-      else ctx.fillStyle = '#64748b';
+      else if (seg.kind === 'bridge') ctx.fillStyle = '#e2e8f0';
+      else if (seg.kind === 'dirt') ctx.fillStyle = '#9c7d59';
+      else ctx.fillStyle = '#7c8ba1';
 
-      const w = Math.max(4, seg.width * scale);
+      const w = Math.max(5.5, seg.width * scale);
       if (seg.axis === 'x') {
         ctx.fillRect(seg.start * scale, (seg.coord - seg.width * 0.5) * scale, (seg.end - seg.start) * scale, w);
-        if (seg.kind === 'highway') {
-          ctx.fillStyle = '#facc15';
-          ctx.fillRect(seg.start * scale, seg.coord * scale - 1, (seg.end - seg.start) * scale, 2);
+        if (seg.kind === 'highway' || seg.kind === 'street') {
+          ctx.fillStyle = seg.kind === 'highway' ? '#facc15' : 'rgba(248,250,252,0.45)';
+          ctx.fillRect(seg.start * scale, seg.coord * scale - 0.75, (seg.end - seg.start) * scale, seg.kind === 'highway' ? 1.8 : 1.0);
         }
       } else {
         ctx.fillRect((seg.coord - seg.width * 0.5) * scale, seg.start * scale, w, (seg.end - seg.start) * scale);
-        if (seg.kind === 'highway' || seg.kind === 'bridge') {
-          ctx.fillStyle = '#facc15';
-          ctx.fillRect(seg.coord * scale - 1, seg.start * scale, 2, (seg.end - seg.start) * scale);
+        if (seg.kind === 'highway' || seg.kind === 'bridge' || seg.kind === 'street') {
+          ctx.fillStyle = seg.kind === 'highway' || seg.kind === 'bridge' ? '#facc15' : 'rgba(248,250,252,0.45)';
+          ctx.fillRect(seg.coord * scale - 0.75, seg.start * scale, seg.kind === 'highway' || seg.kind === 'bridge' ? 1.8 : 1.0, (seg.end - seg.start) * scale);
         }
       }
     }
@@ -317,10 +332,10 @@ export const Minimap = memo(function Minimap({ hud }: MinimapProps) {
     ctx.stroke();
 
     // Radar outer ring
-    ctx.strokeStyle = 'rgba(255,255,255,0.6)';
-    ctx.lineWidth = 4;
+    ctx.strokeStyle = 'rgba(255,255,255,0.75)';
+    ctx.lineWidth = 3.5;
     ctx.beginPath();
-    ctx.arc(half, half, half - 3, 0, Math.PI * 2);
+    ctx.arc(half, half, half - 2.5, 0, Math.PI * 2);
     ctx.stroke();
 
     // True Rotating North ("N") indicator on rim
@@ -332,7 +347,7 @@ export const Minimap = memo(function Minimap({ hud }: MinimapProps) {
 
   return (
     <div className="relative w-[84px] h-[84px] lg:w-[116px] lg:h-[116px] rounded-full bg-zinc-950/90 shadow-xl overflow-hidden shrink-0">
-      <canvas ref={canvasRef} width={224} height={224} className="w-full h-full block" />
+      <canvas ref={canvasRef} width={448} height={448} className="w-full h-full block" />
     </div>
   );
 });

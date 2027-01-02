@@ -56,7 +56,28 @@ export function GraphicsSettingsModal({ settings, onChange, onClose }: GraphicsS
 
         <div className="p-4 sm:p-5 overflow-y-auto grid grid-cols-1 md:grid-cols-2 gap-3.5">
           <div className="bg-zinc-950/60 border border-white/10 rounded-xl p-3.5">
-            <div className="text-xs font-semibold text-zinc-300 mb-2">Профиль качества</div>
+            <div className="flex items-center justify-between text-xs font-semibold text-zinc-300 mb-2">
+              <span>Профиль качества</span>
+              {(() => {
+                const matched = (['low', 'medium', 'high', 'ultra'] as GraphicsPreset[]).find((id) => {
+                  const p = GRAPHICS_PRESETS[id];
+                  return (
+                    Math.abs(settings.resolutionScale - p.resolutionScale) < 0.01 &&
+                    settings.shadows === p.shadows &&
+                    settings.drawDistance === p.drawDistance &&
+                    settings.reflections === p.reflections &&
+                    settings.bloom === p.bloom &&
+                    settings.detailQuality === p.detailQuality &&
+                    settings.trafficDensity === p.trafficDensity
+                  );
+                });
+                return (
+                  <span className="text-[10px] font-medium text-amber-400">
+                    {matched ? '' : 'Свой профиль'}
+                  </span>
+                );
+              })()}
+            </div>
             <div className="grid grid-cols-4 gap-1.5">
               {(
                 [
@@ -65,16 +86,27 @@ export function GraphicsSettingsModal({ settings, onChange, onClose }: GraphicsS
                   ['high', 'Высокая'],
                   ['ultra', 'Ультра'],
                 ] as [GraphicsPreset, string][]
-              ).map(([id, label]) => (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => applyPreset(id)}
-                  className={segmentedClass(settings.preset === id)}
-                >
-                  {label}
-                </button>
-              ))}
+              ).map(([id, label]) => {
+                const p = GRAPHICS_PRESETS[id];
+                const isExact =
+                  Math.abs(settings.resolutionScale - p.resolutionScale) < 0.01 &&
+                  settings.shadows === p.shadows &&
+                  settings.drawDistance === p.drawDistance &&
+                  settings.reflections === p.reflections &&
+                  settings.bloom === p.bloom &&
+                  settings.detailQuality === p.detailQuality &&
+                  settings.trafficDensity === p.trafficDensity;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => applyPreset(id)}
+                    className={segmentedClass(isExact)}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
             </div>
           </div>
 

@@ -1241,7 +1241,7 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
   let slabIdx = 0;
   const addSlab = (sx: number, sz: number, sw: number, sd: number, mat: THREE.Material) => {
     const slab = new THREE.Mesh(new THREE.BoxGeometry(sw, 0.06, sd), mat);
-    slab.position.set(sx, 0.0 + slabIdx++ * 0.004, sz);
+    slab.position.set(sx, 0.0 + slabIdx++ * 0.016, sz);
     slab.receiveShadow = true;
     group.add(slab);
   };
@@ -2070,7 +2070,8 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
     const doorW = 3.4;
     const sideFrontW = (w - doorW) / 2;
 
-    // Ground Floor Shell (5 wall segments leaving open doorway on +Z front!)
+    // Ground Floor Shell (shortened side walls butt cleanly between back & front walls — ZERO corner z-fighting!)
+    const sideWallD = Math.max(0.5, d - wallT * 2);
     const backWall = new THREE.Mesh(new THREE.BoxGeometry(w, gfH, wallT), [
       bodyMat,
       bodyMat,
@@ -2083,7 +2084,7 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
     backWall.castShadow = true;
     backWall.receiveShadow = true;
 
-    const leftWall = new THREE.Mesh(new THREE.BoxGeometry(wallT, gfH, d), [
+    const leftWall = new THREE.Mesh(new THREE.BoxGeometry(wallT, gfH, sideWallD), [
       interiorWallMat,
       bodyMat,
       bodyMat,
@@ -2095,7 +2096,7 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
     leftWall.castShadow = true;
     leftWall.receiveShadow = true;
 
-    const rightWall = new THREE.Mesh(new THREE.BoxGeometry(wallT, gfH, d), [
+    const rightWall = new THREE.Mesh(new THREE.BoxGeometry(wallT, gfH, sideWallD), [
       bodyMat,
       interiorWallMat,
       bodyMat,
@@ -2601,13 +2602,14 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
         );
         fg.add(rightSlab, northLanding, southLanding);
 
-        // Floor Outer Perimeter Walls (3.8m tall, leaving interior clearly open when active!)
+        // Floor Outer Perimeter Walls (shortened side walls avoid coplanar corner flickering!)
         const fWallH = 3.85;
+        const fSideD = Math.max(0.5, d - wallT * 2);
         const fBack = new THREE.Mesh(new THREE.BoxGeometry(w, fWallH, wallT), interiorWallMat);
         fBack.position.set(0, floorY + fWallH / 2, -d / 2 + wallT / 2);
-        const fLeft = new THREE.Mesh(new THREE.BoxGeometry(wallT, fWallH, d), interiorWallMat);
+        const fLeft = new THREE.Mesh(new THREE.BoxGeometry(wallT, fWallH, fSideD), interiorWallMat);
         fLeft.position.set(-w / 2 + wallT / 2, floorY + fWallH / 2, 0);
-        const fRight = new THREE.Mesh(new THREE.BoxGeometry(wallT, fWallH, d), interiorWallMat);
+        const fRight = new THREE.Mesh(new THREE.BoxGeometry(wallT, fWallH, fSideD), interiorWallMat);
         fRight.position.set(w / 2 - wallT / 2, floorY + fWallH / 2, 0);
         const fFront = new THREE.Mesh(new THREE.BoxGeometry(w, fWallH, wallT), glassPaneMat);
         fFront.position.set(0, floorY + fWallH / 2, d / 2 - wallT / 2);
@@ -2705,38 +2707,38 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
       buildUpperFloor(4.0, 2);
       buildUpperFloor(8.0, 3);
 
-      // Exterior Skyscraper Tower Shell (shown when outside)
-      const upperH = Math.max(4.0, h - gfH);
+      // Exterior Skyscraper Tower Shell (shown when outside; 0.04m seam gap prevents coplanar z-fighting)
+      const upperH = Math.max(4.0, h - gfH - 0.04);
       const upperBody = new THREE.Mesh(new THREE.BoxGeometry(w, upperH, d), bodyMat);
-      upperBody.position.y = gfH + upperH / 2;
+      upperBody.position.y = gfH + 0.04 + upperH / 2;
       upperBody.castShadow = true;
       upperBody.receiveShadow = true;
       upperGroup.add(upperBody);
 
       const crownH = 3.2;
       const crown = new THREE.Mesh(new THREE.BoxGeometry(w * 0.72, crownH, d * 0.72), trimMat);
-      crown.position.y = h + crownH / 2;
+      crown.position.y = h + crownH / 2 - 0.08;
       crown.castShadow = true;
       upperGroup.add(crown);
 
       const spireMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.35, 6, 8), trimMat);
-      spireMesh.position.y = h + crownH + 3;
+      spireMesh.position.y = h + crownH + 2.9;
       upperGroup.add(spireMesh);
 
       const canopy = new THREE.Mesh(new THREE.BoxGeometry(w * 0.55, 0.45, 2.6), trimMat);
-      canopy.position.set(0, gfH + 0.1, d / 2 + 1.2);
+      canopy.position.set(0, gfH + 0.1, d / 2 + 1.25);
       upperGroup.add(canopy);
       upperGroup.add(signMesh);
     } else if (style === 'commercial') {
-      const upperH = Math.max(2.0, h - gfH);
+      const upperH = Math.max(2.0, h - gfH - 0.04);
       const upperBody = new THREE.Mesh(new THREE.BoxGeometry(w, upperH, d), bodyMat);
-      upperBody.position.y = gfH + upperH / 2;
+      upperBody.position.y = gfH + 0.04 + upperH / 2;
       upperBody.castShadow = true;
       upperBody.receiveShadow = true;
       upperGroup.add(upperBody);
 
-      const parapet = new THREE.Mesh(new THREE.BoxGeometry(w + 0.6, 0.9, d + 0.6), roofMat);
-      parapet.position.y = h + 0.45;
+      const parapet = new THREE.Mesh(new THREE.BoxGeometry(w + 0.65, 1.0, d + 0.65), roofMat);
+      parapet.position.y = h + 0.36;
       upperGroup.add(parapet);
 
       const awningMat = new THREE.MeshStandardMaterial({
@@ -2746,13 +2748,13 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
         emissiveIntensity: 0.35,
       });
       const awning = new THREE.Mesh(new THREE.BoxGeometry(w * 0.86, 0.5, 2.2), awningMat);
-      awning.position.set(0, gfH - 0.1, d / 2 + 1.0);
+      awning.position.set(0, gfH - 0.1, d / 2 + 1.12);
       upperGroup.add(awning);
       upperGroup.add(signMesh);
     } else {
-      const upperH = Math.max(2.0, h - gfH);
+      const upperH = Math.max(2.0, h - gfH - 0.04);
       const upperBody = new THREE.Mesh(new THREE.BoxGeometry(w, upperH, d), bodyMat);
-      upperBody.position.y = gfH + upperH / 2;
+      upperBody.position.y = gfH + 0.04 + upperH / 2;
       upperBody.castShadow = true;
       upperGroup.add(upperBody);
 
@@ -3940,47 +3942,63 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
       placedRects.push({ minX: tx - 20, maxX: tx + 20, minZ: tz - 16, maxZ: tz + 16 });
     }
 
-    // Sidewalk Bus Shelters along major avenues (1 compact group each)
+    // Sidewalk Bus Shelters along major avenues (ALWAYS visible across all quality presets!)
     const busPositions: [number, number, number][] = [
+      [40 + 10.6, 56, -Math.PI / 2], [40 - 10.6, 26, Math.PI / 2],
       [-120 + 10.2, 0, Math.PI / 2], [40 + 11.2, -80, Math.PI / 2],
       [120 - 10.2, -80, Math.PI / 2], [-40 + 10.2, 80, Math.PI / 2],
       [40 - 11.2, 500, Math.PI / 2], [120 + 10.2, 520, Math.PI / 2],
       [-560 + 11.2, -40, Math.PI / 2], [560 - 11.2, -420, Math.PI / 2],
       [0, -195 + 11.2, 0], [0, 120 - 11.2, 0],
     ];
+    const busStopRoofAccentMat = new THREE.MeshStandardMaterial({ color: 0x0284c7, roughness: 0.35, metalness: 0.25 });
+    const busBadgeTex = createSignTexture('А · АВТОБУС', '#0284c7', '#ffffff');
+    const busBadgeMat = new THREE.MeshBasicMaterial({ map: busBadgeTex });
     for (const [bx, bz, ry] of busPositions) {
       const bg = new THREE.Group();
       bg.position.set(bx, 0, bz);
       bg.rotation.y = ry;
-      const roof = new THREE.Mesh(new THREE.BoxGeometry(4.2, 0.16, 1.8), gantrySteelMat);
-      roof.position.set(0, 2.5, 0);
-      const back = new THREE.Mesh(new THREE.BoxGeometry(4.0, 2.1, 0.12), shelterGlassMat);
-      back.position.set(0, 1.3, -0.78);
-      const bench = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.45, 0.5), woodBenchMat);
-      bench.position.set(0, 0.35, -0.3);
-      bg.add(roof, back, bench);
-      detailGroup.add(bg);
+      const roof = new THREE.Mesh(new THREE.BoxGeometry(4.8, 0.22, 2.0), gantrySteelMat);
+      roof.position.set(0, 2.65, 0);
+      const roofStrip = new THREE.Mesh(new THREE.BoxGeometry(4.86, 0.14, 0.22), busStopRoofAccentMat);
+      roofStrip.position.set(0, 2.65, 0.94);
+      const back = new THREE.Mesh(new THREE.BoxGeometry(4.4, 2.25, 0.14), shelterGlassMat);
+      back.position.set(0, 1.35, -0.84);
+      const postL = new THREE.Mesh(new THREE.BoxGeometry(0.14, 2.65, 0.14), gantrySteelMat);
+      postL.position.set(-2.2, 1.32, -0.82);
+      const postR = postL.clone();
+      postR.position.x = 2.2;
+      const bench = new THREE.Mesh(new THREE.BoxGeometry(3.0, 0.46, 0.56), woodBenchMat);
+      bench.position.set(0, 0.34, -0.32);
+      const signPole = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.09, 3.25, 6), busStopRoofAccentMat);
+      signPole.position.set(2.55, 1.62, 0.65);
+      const signBoard = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.65, 0.12), busBadgeMat);
+      signBoard.position.set(2.55, 3.05, 0.65);
+      bg.add(roof, roofStrip, back, postL, postR, bench, signPole, signBoard);
+      group.add(bg);
     }
 
-    // Route Bus Stop Pole Signs ("А" Transit Markers on sidewalks near BUS_STOPS)
+    // Route Bus Stop Pole Signs ("А" Transit Markers on sidewalks near BUS_STOPS — ALWAYS visible!)
     {
-      const stopPoleMat = new THREE.MeshStandardMaterial({ color: 0x0284c7, roughness: 0.4, metalness: 0.35 });
+      const stopPoleMat = new THREE.MeshStandardMaterial({ color: 0x0284c7, roughness: 0.38, metalness: 0.35 });
+      const stopCapMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.42, metalness: 0.15 });
       const stopSignTex = createSignTexture('А · ОСТАНОВКА', '#0284c7', '#ffffff');
       const stopSignFaceMat = new THREE.MeshBasicMaterial({ map: stopSignTex });
       for (const st of BUS_STOPS) {
-        // Offset pole cleanly onto corner sidewalk (+12.5m clears even 22m highways while staying outside +15m building lines)
-        const offX = st.x + 12.5;
-        const offZ = st.z + 12.5;
+        const offX = st.x + 11.8;
+        const offZ = st.z + 11.8;
         const poleGrp = new THREE.Group();
         poleGrp.position.set(offX, 0, offZ);
-        const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.09, 3.1, 6), stopPoleMat);
-        pole.position.y = 1.55;
-        const plaque = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.65, 0.12), stopSignFaceMat);
-        plaque.position.y = 2.95;
-        const bench = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.45, 0.52), woodBenchMat);
-        bench.position.set(0, 0.25, 0.8);
-        poleGrp.add(pole, plaque, bench);
-        detailGroup.add(poleGrp);
+        const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.11, 3.4, 8), stopPoleMat);
+        pole.position.y = 1.7;
+        const plaque = new THREE.Mesh(new THREE.BoxGeometry(1.35, 0.78, 0.14), stopSignFaceMat);
+        plaque.position.y = 3.25;
+        const routeCap = new THREE.Mesh(new THREE.BoxGeometry(1.35, 0.18, 0.16), stopCapMat);
+        routeCap.position.y = 3.72;
+        const bench = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.46, 0.56), woodBenchMat);
+        bench.position.set(0, 0.25, 0.85);
+        poleGrp.add(pole, plaque, routeCap, bench);
+        group.add(poleGrp);
       }
     }
 
@@ -4106,8 +4124,8 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
                 rotundaRings.push({ x: px, y: towerH - 1.2, z: pz, r: rad + 0.55 });
                 // Stepped architectural glass podium base + glowing entrance canopy
                 trimBoxes.push({ x: px, y: 4.5, z: pz, sx: w, sy: 9, sz: d, color: 0x334155 });
-                trimBoxes.push({ x: px, y: 9.2, z: pz, sx: w + 0.8, sy: 0.7, sz: d + 0.8, color: 0x94a3b8 });
-                trimBoxes.push({ x: px, y: 3.6, z: pz + d * 0.5 + 1.2, sx: w * 0.68, sy: 0.42, sz: 2.4, color: 0x0ea5e9 });
+                trimBoxes.push({ x: px, y: 9.15, z: pz, sx: w + 0.8, sy: 0.78, sz: d + 0.8, color: 0x94a3b8 });
+                trimBoxes.push({ x: px, y: 3.6, z: pz + d * 0.5 + 1.25, sx: w * 0.68, sy: 0.42, sz: 2.4, color: 0x0ea5e9 });
                 antennas.push({ x: px, y: towerH, z: pz, h: 10 + rand() * 12 });
               } else {
                 // Classic setback glass skyscraper with mechanical penthouse & illuminated billboard
@@ -4115,20 +4133,20 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
                 const tierW = w * (0.58 + rand() * 0.22);
                 const tierD = d * (0.58 + rand() * 0.22);
                 const tierH = 5 + rand() * 12;
-                towerBodies.push({ x: px, y: h + tierH * 0.5, z: pz, sx: tierW, sy: tierH, sz: tierD, color: col });
-                trimBoxes.push({ x: px, y: h * 0.5, z: pz, sx: w + 0.45, sy: 1.4, sz: d + 0.45, color: 0x1e293b });
-                trimBoxes.push({ x: px, y: h + 0.35, z: pz, sx: w + 0.6, sy: 0.7, sz: d + 0.6, color: 0x1e293b });
-                hvacUnits.push({ x: px + tierW * 0.22, y: h + tierH + 0.8, z: pz, sx: 2.4, sy: 1.6, sz: 2.2, color: 0x94a3b8 });
+                towerBodies.push({ x: px, y: h + tierH * 0.5 - 0.12, z: pz, sx: tierW, sy: tierH + 0.24, sz: tierD, color: col });
+                trimBoxes.push({ x: px, y: h * 0.5, z: pz, sx: w + 0.48, sy: 1.4, sz: d + 0.48, color: 0x1e293b });
+                trimBoxes.push({ x: px, y: h + 0.22, z: pz, sx: w + 0.65, sy: 0.78, sz: d + 0.65, color: 0x1e293b });
+                hvacUnits.push({ x: px + tierW * 0.22, y: h + tierH + 0.75, z: pz, sx: 2.4, sy: 1.6, sz: 2.2, color: 0x94a3b8 });
                 antennas.push({ x: px + (rand() - 0.5) * 2, y: h + tierH, z: pz + (rand() - 0.5) * 2, h: 6 + rand() * 12 });
               }
               if (rand() < 0.58) {
                 const side = rand() < 0.5 ? 1 : -1;
-                trimBoxes.push({ x: px, y: 3.4, z: pz + side * (d * 0.5 + 1.0), sx: w * 0.78, sy: 0.35, sz: 2.0, color: pick(awningColors) });
+                trimBoxes.push({ x: px, y: 3.4, z: pz + side * (d * 0.5 + 1.05), sx: w * 0.78, sy: 0.35, sz: 2.0, color: pick(awningColors) });
               }
               if (rand() < 0.45) {
                 const side = rand() < 0.5 ? 1 : -1;
-                billboards.push({ x: px, y: h * 0.62 + 3, z: pz + side * (d * 0.5 + 0.35), sx: Math.min(w * 0.7, 10), sy: 3.4, sz: 0.35, color: 0x0f172a });
-                glowSigns.push({ x: px, y: h * 0.62 + 3, z: pz + side * (d * 0.5 + 0.56), sx: Math.min(w * 0.6, 8.8), sy: 2.3, sz: 0.16, color: pick(neonColors) });
+                billboards.push({ x: px, y: h * 0.62 + 3, z: pz + side * (d * 0.5 + 0.42), sx: Math.min(w * 0.7, 10), sy: 3.4, sz: 0.35, color: 0x0f172a });
+                glowSigns.push({ x: px, y: h * 0.62 + 3, z: pz + side * (d * 0.5 + 0.7), sx: Math.min(w * 0.6, 8.8), sy: 2.3, sz: 0.16, color: pick(neonColors) });
               }
             } else if (zone === 'city') {
               const w = Math.min(cellW - 3.0, 11 + rand() * 10);
@@ -4137,18 +4155,18 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
               const h = 10 + rand() * 20;
               (rand() < 0.58 ? aptBodies : houseBodies).push({ x: px, y: h * 0.5, z: pz, sx: w, sy: h, sz: d, color: pick(aptColors) });
               reserve(px, pz, w * 0.5, d * 0.5, h);
-              trimBoxes.push({ x: px, y: h + 0.35, z: pz, sx: w + 0.6, sy: 0.7, sz: d + 0.6, color: 0x334155 });
-              trimBoxes.push({ x: px, y: 3.8, z: pz, sx: w + 0.3, sy: 0.4, sz: d + 0.3, color: 0x475569 });
-              hvacUnits.push({ x: px + (rand() - 0.5) * w * 0.35, y: h + 1.2, z: pz + (rand() - 0.5) * d * 0.35, sx: 2.4, sy: 1.5, sz: 1.9, color: 0x94a3b8 });
-              hvacUnits.push({ x: px - w * 0.22, y: h + 0.95, z: pz + d * 0.18, sx: 1.6, sy: 1.1, sz: 1.6, color: 0x64748b });
+              trimBoxes.push({ x: px, y: h + 0.22, z: pz, sx: w + 0.65, sy: 0.78, sz: d + 0.65, color: 0x334155 });
+              trimBoxes.push({ x: px, y: 3.8, z: pz, sx: w + 0.36, sy: 0.4, sz: d + 0.36, color: 0x475569 });
+              hvacUnits.push({ x: px + (rand() - 0.5) * w * 0.35, y: h + 1.15, z: pz + (rand() - 0.5) * d * 0.35, sx: 2.4, sy: 1.5, sz: 1.9, color: 0x94a3b8 });
+              hvacUnits.push({ x: px - w * 0.22, y: h + 0.9, z: pz + d * 0.18, sx: 1.6, sy: 1.1, sz: 1.6, color: 0x64748b });
               if (rand() < 0.66) {
                 const side = rand() < 0.5 ? 1 : -1;
-                trimBoxes.push({ x: px, y: 3.1, z: pz + side * (d * 0.5 + 0.9), sx: w * 0.72, sy: 0.38, sz: 1.8, color: pick(awningColors) });
+                trimBoxes.push({ x: px, y: 3.1, z: pz + side * (d * 0.5 + 0.95), sx: w * 0.72, sy: 0.38, sz: 1.8, color: pick(awningColors) });
               }
               if (rand() < 0.35) {
-                glowSigns.push({ x: px, y: 4.3, z: pz + d * 0.5 + 0.22, sx: Math.min(w * 0.55, 5.2), sy: 1.0, sz: 0.15, color: pick(neonColors) });
+                glowSigns.push({ x: px, y: 4.3, z: pz + d * 0.5 + 0.28, sx: Math.min(w * 0.55, 5.2), sy: 1.0, sz: 0.15, color: pick(neonColors) });
               }
-              if (rand() < 0.28) waterTowers.push({ x: px + w * 0.22, y: h + 0.7, z: pz - d * 0.2 });
+              if (rand() < 0.28) waterTowers.push({ x: px + w * 0.22, y: h + 0.6, z: pz - d * 0.2 });
             } else if (zone === 'poor') {
               const w = Math.min(cellW - 3.0, 10 + rand() * 9);
               const d = Math.min(cellD - 3.0, 10 + rand() * 9);
@@ -4156,10 +4174,10 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
               const h = 6 + rand() * 13;
               aptBodies.push({ x: px, y: h * 0.5, z: pz, sx: w, sy: h, sz: d, color: pick(poorColors) });
               reserve(px, pz, w * 0.5, d * 0.5, h);
-              trimBoxes.push({ x: px, y: h + 0.3, z: pz, sx: w + 0.4, sy: 0.6, sz: d + 0.4, color: 0x292524 });
-              if (rand() < 0.4) waterTowers.push({ x: px - w * 0.2, y: h + 0.6, z: pz + d * 0.2 });
+              trimBoxes.push({ x: px, y: h + 0.18, z: pz, sx: w + 0.45, sy: 0.68, sz: d + 0.45, color: 0x292524 });
+              if (rand() < 0.4) waterTowers.push({ x: px - w * 0.2, y: h + 0.5, z: pz + d * 0.2 });
               if (rand() < 0.45) {
-                trimBoxes.push({ x: px, y: 2.9, z: pz + d * 0.5 + 0.8, sx: w * 0.62, sy: 0.32, sz: 1.5, color: pick([0x78350f, 0x3f3f46, 0x9a3412, 0x365314]) });
+                trimBoxes.push({ x: px, y: 2.9, z: pz + d * 0.5 + 0.85, sx: w * 0.62, sy: 0.32, sz: 1.5, color: pick([0x78350f, 0x3f3f46, 0x9a3412, 0x365314]) });
               }
             } else if (zone === 'rich') {
               const w = 13 + rand() * 7;

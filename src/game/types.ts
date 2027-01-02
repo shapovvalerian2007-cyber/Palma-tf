@@ -63,7 +63,7 @@ export const GRAPHICS_PRESETS: Record<
 > = {
   low: {
     preset: 'low',
-    resolutionScale: 0.65,
+    resolutionScale: 0.55,
     shadows: 'off',
     drawDistance: 'near',
     reflections: false,
@@ -74,10 +74,10 @@ export const GRAPHICS_PRESETS: Record<
   },
   medium: {
     preset: 'medium',
-    resolutionScale: 0.85,
+    resolutionScale: 0.8,
     shadows: 'low',
     drawDistance: 'medium',
-    reflections: true,
+    reflections: false,
     bloom: false,
     detailQuality: 'medium',
     antialias: false,
@@ -96,7 +96,7 @@ export const GRAPHICS_PRESETS: Record<
   },
   ultra: {
     preset: 'ultra',
-    resolutionScale: 1.3,
+    resolutionScale: 1.35,
     shadows: 'high',
     drawDistance: 'far',
     reflections: true,
