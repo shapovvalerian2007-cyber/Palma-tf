@@ -36,12 +36,17 @@ import {
   FOOD_SHOP_CATALOG,
   FoodShopItemId,
   GraphicsSettings,
+  GROCERY_SHOP_CATALOG,
+  GroceryShopItemId,
+  GYM_CATALOG,
+  GymItemId,
   HAIR_COLOR_CATALOG,
   HAIRSTYLE_CATALOG,
   HairColorId,
   HairstyleId,
   HudSnapshot,
   InputState,
+  loadPlayerStats,
   loadPlayerStyle,
   MinimapBlip,
   MissionSnapshot,
@@ -49,15 +54,18 @@ import {
   OutfitId,
   PHARMACY_SHOP_CATALOG,
   PharmacyShopItemId,
+  PlayerStatsState,
   PlayerStyleState,
+  savePlayerStats,
   savePlayerStyle,
   ShopType,
+  SurfaceKind,
   VehicleKind,
   WEAPON_SHOP_CATALOG,
   WeaponId,
   WeaponShopItemId,
 } from './types';
-import { buildVehicle, isBoatKind, VEHICLE_SPECS, VehicleRig } from './vehicles';
+import { buildVehicle, isBoatKind, isSkateboardKind, VEHICLE_SPECS, VehicleRig, VehicleSpec } from './vehicles';
 import {
   ALL_ROADS_X,
   ALL_ROADS_Z,
@@ -66,6 +74,8 @@ import {
   BUS_ROUTES,
   BUS_STOPS,
   findRoadRoute,
+  GasStationSite,
+  HospitalSite,
   LampPost,
   projectPointOntoNearestRoad,
   ROAD_COORDS,
@@ -120,6 +130,12 @@ interface VehicleEntity {
   steerAngle: number;
   pitchAngle: number;
   rollAngle: number;
+  rollVel: number;
+  pitchVel: number;
+  isInverted: boolean;
+  airborne: boolean;
+  mudSink: number;
+  surfaceType: SurfaceKind;
   suspOffset: number;
   suspVel: number;
   isTraffic: boolean;
@@ -141,12 +157,29 @@ interface VehicleEntity {
   wrecked: boolean;
   frontDamage: number;
   rearDamage: number;
+  leftDamage: number;
+  rightDamage: number;
+  glassIntact: { front: boolean; rear: boolean; left: boolean; right: boolean };
+  glassCracked: { front: boolean; rear: boolean; left: boolean; right: boolean };
+  tires: [boolean, boolean, boolean, boolean]; // [FL, FR, RL, RR]
+  fuel: number;
+  maxFuel: number;
+  fuelLeaking: boolean;
+  fuelLeakTimer: number;
+  engineStalled: boolean;
+  damagedByPlayer?: boolean;
   damageSmokeTimer: number;
   aiHornCooldown?: number;
   busRouteIdx?: number;
   busWpIdx?: number;
   busStopTimer?: number;
   busCurrentStopName?: string;
+  sinking?: boolean;
+  sinkDepth?: number;
+  trafficBypassOffset?: number;
+  trafficBypassTimer?: number;
+  trafficReverseTimer?: number;
+  abandonedOnRoadTimer?: number;
 }
 
 interface PoliceOfficer {
@@ -471,7 +504,13 @@ export class GameEngine {
   private fog: THREE.FogExp2;
   private headlightSpot: THREE.SpotLight;
   private streetLights: THREE.PointLight[] = [];
-  private rainPoints: THREE.Points;
+  private rainStreaks: THREE.LineSegments;
+  private rainStreakOffsets: Float32Array;
+  private rainSplashes: THREE.InstancedMesh;
+  private rainSplashData: { x: number; y: number; z: number; phase: number; speed: number }[] = [];
+  private readonly _splashDummy = new THREE.Object3D();
+  private roadWetness = 0;
+  private flipHoldTimer = 0;
   private isMobileViewport: boolean;
   private colliderGrid = new Map<number, BoxCollider[]>();
   private colliderChecked = new Set<BoxCollider>();
@@ -519,6 +558,20 @@ export class GameEngine {
   private pyaw = 0.28;
   private pGrounded = true;
   private isSwimming = false;
+  private isUnderwater = false;
+  private isSprintingFoot = false;
+  private playerStats: PlayerStatsState = loadPlayerStats();
+  private stamina = 100;
+  private staminaExhausted = false;
+  private oxygen = 100;
+  private drownTickTimer = 0;
+  private taxiStreak = 0;
+  private waypoint: { x: number; z: number; label: string } | null = null;
+  private gpsRoute: { x: number; z: number }[] = [];
+  private gpsRouteKey = '';
+  private gpsRouteTimer = 0;
+  private gpsTrailGroup: THREE.Group;
+  private gpsChevrons: THREE.Mesh[] = [];
   private health = 100;
   private armor = 50;
   private cash = 1500;
@@ -585,6 +638,17 @@ export class GameEngine {
   private activeShopType: ShopType | null = null;
   private activeShopName: string | null = null;
   private playerStyle: PlayerStyleState = loadPlayerStyle();
+  private lastPlayerVehicle: VehicleEntity | null = null;
+  private robberyCooldowns = new Map<string, number>();
+  private activeRobbery: {
+    id: string;
+    name: string;
+    x: number;
+    z: number;
+    progress: number;
+    duration: number;
+    alarmTriggered: boolean;
+  } | null = null;
   private currentVehicle: VehicleEntity | null = null;
   private playerVehicleHitGraceTimer = 0;
   private passengerMode: 'none' | 'taxi' | 'bus' = 'none';
@@ -640,6 +704,8 @@ export class GameEngine {
     dropoffX: number;
     dropoffZ: number;
     fare: number;
+    isExpress: boolean;
+    timeLimit: number;
   }[] = [];
   private activeTaxiOrder: {
     id: string;
@@ -654,6 +720,9 @@ export class GameEngine {
     dropoffX: number;
     dropoffZ: number;
     fare: number;
+    isExpress: boolean;
+    timeLimit: number;
+    timeLeft: number;
     stage: 'to_pickup' | 'to_dropoff';
     pedBoardingTimer: number;
   } | null = null;
@@ -694,6 +763,7 @@ export class GameEngine {
     handbrake: false,
     nitro: false,
     horn: false,
+    dive: false,
   };
   private keys: Record<string, boolean> = {};
   private clock = new THREE.Clock();
@@ -843,22 +913,57 @@ export class GameEngine {
       this.streetLights.push(sl);
     }
 
-    // Rain particle system
-    const rainCount = 900;
-    const rainPos = new Float32Array(rainCount * 3);
+    // Slanted 3D Rain Streaks + Expanding Ground Splash Rings
+    const rainCount = 1100;
+    const rainPos = new Float32Array(rainCount * 6);
+    this.rainStreakOffsets = new Float32Array(rainCount * 3);
     for (let i = 0; i < rainCount; i++) {
-      rainPos[i * 3] = (Math.random() - 0.5) * 60;
-      rainPos[i * 3 + 1] = Math.random() * 24;
-      rainPos[i * 3 + 2] = (Math.random() - 0.5) * 60;
+      const rx = (Math.random() - 0.5) * 58;
+      const ry = Math.random() * 25 - 1.5;
+      const rz = (Math.random() - 0.5) * 58;
+      this.rainStreakOffsets[i * 3] = rx;
+      this.rainStreakOffsets[i * 3 + 1] = ry;
+      this.rainStreakOffsets[i * 3 + 2] = rz;
+      rainPos[i * 6] = rx;
+      rainPos[i * 6 + 1] = ry;
+      rainPos[i * 6 + 2] = rz;
+      rainPos[i * 6 + 3] = rx - 0.14;
+      rainPos[i * 6 + 4] = ry + 0.96;
+      rainPos[i * 6 + 5] = rz - 0.08;
     }
     const rainGeo = new THREE.BufferGeometry();
     rainGeo.setAttribute('position', new THREE.BufferAttribute(rainPos, 3));
-    this.rainPoints = new THREE.Points(
+    this.rainStreaks = new THREE.LineSegments(
       rainGeo,
-      new THREE.PointsMaterial({ color: 0xbae6fd, size: 0.22, transparent: true, opacity: 0.65 })
+      new THREE.LineBasicMaterial({ color: 0xcbe7ff, transparent: true, opacity: 0.46, depthWrite: false })
     );
-    this.rainPoints.visible = false;
-    this.scene.add(this.rainPoints);
+    this.rainStreaks.frustumCulled = false;
+    this.rainStreaks.visible = false;
+    this.scene.add(this.rainStreaks);
+
+    const splashCount = 72;
+    const splashGeo = new THREE.RingGeometry(0.08, 0.14, 12);
+    splashGeo.rotateX(-Math.PI * 0.5);
+    const splashMat = new THREE.MeshBasicMaterial({
+      color: 0xdbeafe,
+      transparent: true,
+      opacity: 0.42,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    this.rainSplashes = new THREE.InstancedMesh(splashGeo, splashMat, splashCount);
+    this.rainSplashes.frustumCulled = false;
+    this.rainSplashes.visible = false;
+    for (let i = 0; i < splashCount; i++) {
+      this.rainSplashData.push({
+        x: (Math.random() - 0.5) * 34,
+        y: 0.04,
+        z: (Math.random() - 0.5) * 34,
+        phase: Math.random(),
+        speed: 1.9 + Math.random() * 1.4,
+      });
+    }
+    this.scene.add(this.rainSplashes);
 
     this.textures = createProceduralTextures(this.renderer);
     this.world = buildOpenWorld(this.textures);
@@ -978,6 +1083,37 @@ export class GameEngine {
     this.taxiClientPed = buildPedestrianMesh(0xfacc15, 0x1e293b);
     this.taxiClientPed.root.visible = false;
     this.scene.add(this.taxiClientPed.root);
+
+    // 3D GPS Road Route Chevrons (visible for waypoint, taxi order, mission & story)
+    this.gpsTrailGroup = new THREE.Group();
+    const chevShape = new THREE.Shape();
+    chevShape.moveTo(0, 0.95);
+    chevShape.lineTo(0.8, -0.35);
+    chevShape.lineTo(0.42, -0.35);
+    chevShape.lineTo(0, 0.32);
+    chevShape.lineTo(-0.42, -0.35);
+    chevShape.lineTo(-0.8, -0.35);
+    chevShape.closePath();
+    const chevGeo = new THREE.ShapeGeometry(chevShape);
+    // Shape's tip is at +Y; rotating +90° around X maps +Y to +Z so atan2(dx, dz) points FORWARD!
+    chevGeo.rotateX(Math.PI / 2);
+    for (let i = 0; i < 18; i++) {
+      const m = new THREE.Mesh(
+        chevGeo,
+        new THREE.MeshBasicMaterial({
+          color: 0x38bdf8,
+          transparent: true,
+          opacity: 0.78,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        })
+      );
+      m.visible = false;
+      this.gpsTrailGroup.add(m);
+      this.gpsChevrons.push(m);
+    }
+    this.scene.add(this.gpsTrailGroup);
+
     this.refreshTaxiOrders();
 
     this.applyGraphicsSettings(this.settings);
@@ -992,15 +1128,15 @@ export class GameEngine {
   }
 
   private spawnVehicles(): void {
-    const parkedSpecs: { kind: VehicleKind; x: number; z: number; yaw: number; color: number }[] = [
-      { kind: 'sports', x: 34, z: 54, yaw: Math.PI, color: 0xdc2626 },
-      { kind: 'muscle', x: 46, z: 32, yaw: 0, color: 0x16a34a },
-      { kind: 'suv', x: -34, z: 46, yaw: Math.PI / 2, color: 0x1e293b },
+    const parkedSpecs: { kind: VehicleKind; x: number; z: number; yaw: number; color: number; depot?: boolean }[] = [
+      { kind: 'sports', x: 29.5, z: 62, yaw: Math.PI, color: 0xdc2626 },
+      { kind: 'muscle', x: 50.5, z: 22, yaw: 0, color: 0x16a34a },
+      { kind: 'suv', x: -29.5, z: 60, yaw: 0, color: 0x1e293b },
       { kind: 'sports', x: 10, z: 136, yaw: -Math.PI / 2, color: 0xf59e0b },
-      { kind: 'sedan', x: -114, z: 10, yaw: 0, color: 0x2563eb },
+      { kind: 'sedan', x: -109.5, z: 10, yaw: 0, color: 0x2563eb },
       { kind: 'muscle', x: -202, z: -135, yaw: Math.PI / 2, color: 0xdc2626 }, // San Verde
-      { kind: 'sports', x: 196, z: -132, yaw: 0, color: 0x0ea5e9 }, // Bayside
-      { kind: 'suv', x: 195, z: 86, yaw: -Math.PI / 2, color: 0xf59e0b }, // Port San Marco
+      { kind: 'sports', x: 196.5, z: -136, yaw: 0, color: 0x0ea5e9 }, // Bayside
+      { kind: 'suv', x: 196.5, z: 86, yaw: 0, color: 0xf59e0b }, // Port San Marco
       // Beverly Woods (White Rich Villas)
       { kind: 'sports', x: -492, z: -498, yaw: Math.PI / 2, color: 0xf8fafc },
       { kind: 'suv', x: -628, z: -422, yaw: 0, color: 0xfacc15 },
@@ -1010,24 +1146,26 @@ export class GameEngine {
       { kind: 'sedan', x: 632, z: -380, yaw: Math.PI, color: 0x1e3a8a },
       // South Quarter (Poor District)
       { kind: 'muscle', x: 85, z: 505, yaw: Math.PI / 2, color: 0x78350f },
-      { kind: 'sedan', x: 245, z: 525, yaw: 0, color: 0x57534e },
+      { kind: 'sedan', x: 252, z: 525, yaw: 0, color: 0x57534e },
       // Villages & Port Docks East
       { kind: 'suv', x: -425, z: 455, yaw: Math.PI, color: 0x15803d },
       { kind: 'muscle', x: -25, z: -470, yaw: Math.PI / 2, color: 0xb45309 },
       { kind: 'suv', x: 495, z: 215, yaw: -Math.PI / 2, color: 0x475569 },
       // Parked Yellow Taxis at Таксопарк «Пальма Go»
-      { kind: 'taxi', x: TAXI_DEPOT_POS.x + 10, z: TAXI_DEPOT_POS.z - 9, yaw: Math.PI / 2, color: 0xfacc15 },
-      { kind: 'taxi', x: TAXI_DEPOT_POS.x + 10, z: TAXI_DEPOT_POS.z + 9, yaw: Math.PI / 2, color: 0xfacc15 },
-      { kind: 'taxi', x: TAXI_DEPOT_POS.x - 10, z: TAXI_DEPOT_POS.z - 9, yaw: Math.PI / 2, color: 0xfacc15 },
-      { kind: 'taxi', x: TAXI_DEPOT_POS.x - 10, z: TAXI_DEPOT_POS.z + 9, yaw: Math.PI / 2, color: 0xfacc15 },
+      { kind: 'taxi', x: TAXI_DEPOT_POS.x + 10, z: TAXI_DEPOT_POS.z - 9, yaw: Math.PI / 2, color: 0xfacc15, depot: true },
+      { kind: 'taxi', x: TAXI_DEPOT_POS.x + 10, z: TAXI_DEPOT_POS.z + 9, yaw: Math.PI / 2, color: 0xfacc15, depot: true },
+      { kind: 'taxi', x: TAXI_DEPOT_POS.x - 10, z: TAXI_DEPOT_POS.z - 9, yaw: Math.PI / 2, color: 0xfacc15, depot: true },
+      { kind: 'taxi', x: TAXI_DEPOT_POS.x - 10, z: TAXI_DEPOT_POS.z + 9, yaw: Math.PI / 2, color: 0xfacc15, depot: true },
     ];
 
     parkedSpecs.forEach((p, idx) => {
+      const safePos = p.depot ? { x: p.x, z: p.z } : this.ensureOffRoadSpot(p.x, p.z, p.yaw, VEHICLE_SPECS[p.kind]);
       const rig = buildVehicle(p.kind, p.color, this.settings.reflections);
-      rig.root.position.set(p.x, 0, p.z);
+      const ent = this.makeVehicleEntity(idx, p.kind, rig, safePos.x, safePos.z, p.yaw, false, false, { dx: 0, dz: 1 }, 0);
+      rig.root.position.set(safePos.x, ent.y, safePos.z);
       rig.root.rotation.y = p.yaw;
       this.scene.add(rig.root);
-      this.vehicles.push(this.makeVehicleEntity(idx, p.kind, rig, p.x, p.z, p.yaw, false, false, { dx: 0, dz: 1 }, 0));
+      this.vehicles.push(ent);
     });
 
     // Watercraft docked at Wooden Beach Pier, Port San Marco, Factory Strait & Village Lake
@@ -1049,6 +1187,26 @@ export class GameEngine {
       this.scene.add(rig.root);
       const ent = this.makeVehicleEntity(80 + idx, b.kind, rig, b.x, b.z, b.yaw, false, false, { dx: 0, dz: 1 }, 0);
       ent.y = -0.5;
+      this.vehicles.push(ent);
+    });
+
+    // Rideable Skateboards placed at the Beachfront Skate Park (-80, 162) + Central Park
+    const skateSpecs: { x: number; z: number; yaw: number; color: number }[] = [
+      { x: -85, z: 147.5, yaw: 0, color: 0xef4444 },
+      { x: -75, z: 147.5, yaw: Math.PI * 0.15, color: 0x06b6d4 },
+      { x: -89, z: 166, yaw: Math.PI * 0.5, color: 0xfacc15 },
+      { x: -70, z: 168, yaw: -Math.PI * 0.35, color: 0x22c55e },
+      { x: -79.5, z: 158, yaw: Math.PI * 0.5, color: 0xa855f7 },
+      { x: -12, z: 54, yaw: Math.PI * 0.25, color: 0xf97316 },
+    ];
+    skateSpecs.forEach((sb, idx) => {
+      const rig = buildVehicle('skateboard', sb.color, false);
+      const sy = this.world.groundHeightAt(sb.x, sb.z, 0);
+      rig.root.position.set(sb.x, sy, sb.z);
+      rig.root.rotation.y = sb.yaw;
+      this.scene.add(rig.root);
+      const ent = this.makeVehicleEntity(130 + idx, 'skateboard', rig, sb.x, sb.z, sb.yaw, false, false, { dx: 0, dz: 1 }, 0);
+      ent.y = sy;
       this.vehicles.push(ent);
     });
 
@@ -1078,11 +1236,11 @@ export class GameEngine {
       const dz = horizontal ? 0 : dir;
       const yaw = Math.atan2(dx, dz);
 
-      rig.root.position.set(x, 0, z);
+      const ent = this.makeVehicleEntity(20 + i, kind, rig, x, z, yaw, !isPolice, isPolice, { dx, dz }, 11);
+      rig.root.position.set(x, ent.y, z);
       rig.root.rotation.y = yaw;
       if (rig.driverMesh) rig.driverMesh.visible = true;
       this.scene.add(rig.root);
-      const ent = this.makeVehicleEntity(20 + i, kind, rig, x, z, yaw, !isPolice, isPolice, { dx, dz }, 11);
       ent.trafficLaneIdx = laneIdx;
       if (isPolice) ent.lawTier = 'police';
       this.vehicles.push(ent);
@@ -1199,7 +1357,7 @@ export class GameEngine {
 
     // Spawn 5 Active Municipal Route Buses driving real schedules & stopping at bus stops!
     const busSpawns: { routeIdx: number; wpIdx: number; color: number; offsetAlong?: number }[] = [
-      { routeIdx: 1, wpIdx: 0, color: 0x16a34a, offsetAlong: 185 }, // Right along x=40 passing near player spawn (40,46)!
+      { routeIdx: 1, wpIdx: 1, color: 0x16a34a, offsetAlong: 175 }, // Right along x=40 passing near player spawn (40,46)!
       { routeIdx: 0, wpIdx: 3, color: 0x0284c7, offsetAlong: 20 },  // Central Square -> Downtown
       { routeIdx: 0, wpIdx: 0, color: 0x0ea5e9 },
       { routeIdx: 1, wpIdx: 3, color: 0x22c55e },
@@ -1214,21 +1372,23 @@ export class GameEngine {
       const slen = Math.max(0.01, Math.hypot(sdx, sdz));
       const ux = sdx / slen;
       const uz = sdz / slen;
-      const adv = bs.offsetAlong ? Math.min(bs.offsetAlong, slen - 12) : 0;
       // Right-hand lane offset perpendicular to forward (ux, uz) in Y-up: (-uz, ux)
+      const adv = bs.offsetAlong ? Math.min(bs.offsetAlong, slen - 12) : 0;
       const bx = wp.x + ux * adv - uz * 3.1;
       const bz = wp.z + uz * adv + ux * 3.1;
+      const by = Math.max(0, this.world.groundHeightAt(bx, bz, 0));
       const yaw = Math.atan2(ux, uz);
       const rig = buildVehicle('bus', bs.color, this.settings.reflections);
-      rig.root.position.set(bx, 0, bz);
+      rig.root.position.set(bx, by, bz);
       rig.root.rotation.y = yaw;
       if (rig.driverMesh) rig.driverMesh.visible = true;
       this.scene.add(rig.root);
       const ent = this.makeVehicleEntity(110 + idx, 'bus', rig, bx, bz, yaw, true, false, { dx: ux, dz: uz }, 9.5);
+      ent.y = by;
       ent.busRouteIdx = bs.routeIdx;
       ent.busWpIdx = (bs.wpIdx + 1) % route.waypoints.length;
       ent.busStopTimer = 0;
-      ent.busCurrentStopName = wp.stopName ?? route.name;
+      ent.busCurrentStopName = nextWp.stopName ?? wp.stopName ?? route.name;
       ent.obeysTrafficLaws = true;
       this.vehicles.push(ent);
     });
@@ -1247,12 +1407,13 @@ export class GameEngine {
     initialSpeed: number
   ): VehicleEntity {
     const maxHp = VEHICLE_SPECS[kind].maxHp;
+    const initialY = isBoatKind(kind) ? -0.5 : Math.max(0, this.world.groundHeightAt(x, z, 0));
     return {
       id,
       kind,
       rig,
       x,
-      y: 0,
+      y: initialY,
       z,
       vx: Math.sin(yaw) * initialSpeed,
       vz: Math.cos(yaw) * initialSpeed,
@@ -1262,6 +1423,12 @@ export class GameEngine {
       steerAngle: 0,
       pitchAngle: 0,
       rollAngle: 0,
+      rollVel: 0,
+      pitchVel: 0,
+      isInverted: false,
+      airborne: false,
+      mudSink: 0,
+      surfaceType: 'dry',
       suspOffset: 0,
       suspVel: 0,
       isTraffic,
@@ -1281,7 +1448,28 @@ export class GameEngine {
       wrecked: false,
       frontDamage: 0,
       rearDamage: 0,
+      leftDamage: 0,
+      rightDamage: 0,
+      glassIntact: { front: true, rear: true, left: true, right: true },
+      glassCracked: { front: false, rear: false, left: false, right: false },
+      tires: [true, true, true, true],
+      fuel:
+        VEHICLE_SPECS[kind].maxFuel <= 0
+          ? 0
+          : isTraffic || isPolice
+          ? VEHICLE_SPECS[kind].maxFuel * (0.45 + Math.random() * 0.5)
+          : VEHICLE_SPECS[kind].maxFuel,
+      maxFuel: VEHICLE_SPECS[kind].maxFuel,
+      fuelLeaking: false,
+      fuelLeakTimer: 0,
+      engineStalled: false,
       damageSmokeTimer: 0,
+      sinking: false,
+      sinkDepth: 0,
+      trafficBypassOffset: 0,
+      trafficBypassTimer: 0,
+      trafficReverseTimer: 0,
+      abandonedOnRoadTimer: 0,
     };
   }
 
@@ -1605,7 +1793,12 @@ export class GameEngine {
     if (this.birdsMesh) {
       this.birdsMesh.visible = next.detailQuality === 'high';
     }
-    this.rainPoints.visible = next.weather === 'rain';
+    this.rainStreaks.visible = next.weather === 'rain';
+    this.rainSplashes.visible = next.weather === 'rain';
+    if (next.weather === 'rain' && this.roadWetness < 0.35) {
+      this.roadWetness = 0.35;
+      this.world.updateWeatherVisuals(this.roadWetness);
+    }
 
     const weatherFogBoost = next.weather === 'foggy' ? 0.0042 : next.weather === 'rain' ? 0.0022 : 0;
 
@@ -1716,13 +1909,8 @@ export class GameEngine {
     this.skyUniforms.uSunDir.value.copy(this.sunOffset).normalize();
     this.world.oceanUniforms.uSunDir.value.copy(this.sunOffset).normalize();
 
-    // Dynamic wet asphalt specular sheen when raining!
-    const isRain = next.weather === 'rain';
-    for (const rMat of this.world.roadMats) {
-      rMat.roughness = isRain ? 0.24 : 0.74;
-      rMat.metalness = isRain ? 0.38 : 0.08;
-      rMat.envMapIntensity = isRain ? 1.85 : 0.85;
-    }
+    // Dynamic wet asphalt & mud washout visuals are updated continuously by world.updateWeatherVisuals(this.roadWetness)
+    this.world.updateWeatherVisuals(this.roadWetness);
 
     if (this.bloomPass) {
       this.bloomPass.enabled = next.bloom;
@@ -1936,8 +2124,9 @@ export class GameEngine {
       this.attackCooldown = this.weapon === 'bat' ? 0.36 : 0.28;
       this.audio.playPunch();
       const range = this.weapon === 'bat' ? 2.6 : 2.0;
-      // Realistic blunt-force trauma (fist bruises/stuns ~8-10; bat moderate blunt force ~22)
-      const dmg = this.weapon === 'bat' ? 22 : 9;
+      // Strength trained at the Gym directly boosts melee punch/bat damage (+18% per level)
+      const strMult = 1 + (this.playerStats.strengthLevel - 1) * 0.18;
+      const dmg = Math.round((this.weapon === 'bat' ? 22 : 9) * strMult);
       const dirX = Math.sin(this.pyaw);
       const dirZ = Math.cos(this.pyaw);
       const hitX = this.px + dirX * 1.1;
@@ -2056,6 +2245,26 @@ export class GameEngine {
     }
   }
 
+  public flipCurrentVehicle(): void {
+    const v = this.currentVehicle;
+    if (!v || isBoatKind(v.kind) || isSkateboardKind(v.kind)) return;
+    if (!v.isInverted && Math.abs(normalizeAngle(v.rollAngle)) < 0.72) return;
+    const groundAt = this.world.groundHeightAt(v.x, v.z, v.y);
+    v.y = Math.max(v.y, groundAt + 0.35);
+    v.vy = Math.max(v.vy, 5.2);
+    v.rollAngle = 0;
+    v.rollVel = 0;
+    v.pitchVel = 0;
+    v.isInverted = false;
+    v.airborne = true;
+    v.vx *= 0.25;
+    v.vz *= 0.25;
+    this.flipHoldTimer = 0;
+    this.syncVehicleVisualTransform(v);
+    this.audio.playCrash();
+    this.showToast('Машина поставлена на колёса!');
+  }
+
   public enterOrExitVehicle(): void {
     this.audio.unlock();
     if (this.wastedTimer > 0 || this.bustedTimer > 0) return;
@@ -2130,11 +2339,20 @@ export class GameEngine {
       nearest.isTraffic = false;
       nearest.active = true;
       nearest.rig.root.visible = true;
-      this.protagonist.root.visible = false;
+      const isBoard = isSkateboardKind(nearest.kind);
+      this.protagonist.root.visible = isBoard;
       this.camYaw = nearest.yaw + Math.PI;
-      this.audio.playDoor();
+      if (isBoard) {
+        this.audio.playPickup();
+        this.showToast('Скейтборд — Пробел/Прыжок: олли!');
+      } else {
+        this.audio.playDoor();
+      }
 
-      if (nearest.hasDriver) {
+      if (!isBoard) {
+        this.lastPlayerVehicle = nearest;
+      }
+      if (!isBoard && nearest.hasDriver) {
         nearest.hasDriver = false;
         nearest.vx *= 0.18;
         nearest.vz *= 0.18;
@@ -2145,14 +2363,18 @@ export class GameEngine {
           this.showToast(`Угон: ${VEHICLE_SPECS[nearest.kind].name}!`);
         } else {
           this.ejectAndHandleDriver(nearest);
-          if (this.isPoliceSeeingPlayer(40) || this.isPoliceNearby(26)) {
+          if (this.isPoliceSeeingPlayer(34)) {
             this.reportCrime(1, true);
-          } else {
-            this.addCrimeHeat(45, false);
+          } else if (this.peds.some((p) => p.active && p.hp > 0 && Math.hypot(p.x - this.px, p.z - this.pz) < 18)) {
+            this.addCrimeHeat(32, false);
           }
         }
-      } else {
-        this.showToast(VEHICLE_SPECS[nearest.kind].name);
+      } else if (!isBoard) {
+        this.showToast(
+          nearest.engineStalled
+            ? `${VEHICLE_SPECS[nearest.kind].name} · Бак пуст!`
+            : VEHICLE_SPECS[nearest.kind].name
+        );
         if (nearest.isPolice) {
           this.reportCrime(1, true);
         }
@@ -2392,6 +2614,15 @@ export class GameEngine {
     this.pyaw = 0.28;
     this.health = 100;
     this.armor = 50;
+    this.stamina = this.getMaxStamina();
+    this.staminaExhausted = false;
+    this.oxygen = this.getMaxOxygen();
+    this.isUnderwater = false;
+    this.isSwimming = false;
+    this.taxiStreak = 0;
+    this.waypoint = null;
+    this.gpsRoute = [];
+    this.gpsRouteKey = '';
     this.cash = 1500;
     this.wantedLevel = 0;
     this.crimeHeat = 0;
@@ -3049,33 +3280,14 @@ export class GameEngine {
         return;
       }
       this.cash -= item.price;
-      best.hp = best.maxHp;
-      best.wrecked = false;
-      best.frontDamage = 0;
-      best.rearDamage = 0;
-      best.damageSmokeTimer = 0;
       best.vx = 0;
       best.vz = 0;
-      best.rig.bodyMat.color.setHex(best.paintHex);
-      if (best.rig.frontBumper) {
-        best.rig.frontBumper.visible = true;
-        best.rig.frontBumper.position.set(0, 0.38, 2.02);
-        best.rig.frontBumper.rotation.set(0, 0, 0);
-      }
-      if (best.rig.rearBumper) {
-        best.rig.rearBumper.visible = true;
-        best.rig.rearBumper.position.set(0, 0.38, -2.02);
-        best.rig.rearBumper.rotation.set(0, 0, 0);
-      }
-      if (best.rig.hoodMesh) {
-        best.rig.hoodMesh.rotation.x = 0.09;
-      }
+      this.resetVehicleDamage(best);
       best.rig.root.scale.set(1, 1, 1);
       best.rig.root.rotation.z = 0;
       best.rig.root.rotation.x = 0;
-      if (best.rig.fireGlowMesh) best.rig.fireGlowMesh.visible = false;
       this.audio.playPickup();
-      this.showToast(`Отремонтировано: ${VEHICLE_SPECS[best.kind].name} (-$${item.price})`);
+      this.showToast(`Отремонтировано и заправлено: ${VEHICLE_SPECS[best.kind].name} (-$${item.price})`);
       return;
     }
 
@@ -3142,6 +3354,222 @@ export class GameEngine {
 
   public getAudio(): GameAudio {
     return this.audio;
+  }
+
+  public buyGroceryItem(id: GroceryShopItemId): void {
+    const item = GROCERY_SHOP_CATALOG.find((g) => g.id === id);
+    if (!item) return;
+    if (this.cash < item.price) {
+      this.showToast(`Нужно $${item.price} для покупки!`);
+      return;
+    }
+    if (item.id === 'fuel_can') {
+      const target = this.findNearestPlayerUsableVehicle(36);
+      if (!target || target.maxFuel <= 0) {
+        this.showToast('Пригоните машину поближе, чтобы залить канистру!');
+        return;
+      }
+      const addLiters = item.fuelAdd ?? 25;
+      this.cash -= item.price;
+      target.fuel = Math.min(target.maxFuel, target.fuel + addLiters);
+      if (target.fuel > 0) target.engineStalled = false;
+      this.audio.playPickup();
+      this.showToast(`Залито +${addLiters} л в ${VEHICLE_SPECS[target.kind].name}!`);
+      return;
+    }
+    if (item.id === 'tire_kit' || item.repairTire) {
+      const target = this.findNearestPlayerUsableVehicle(36);
+      if (!target || isSkateboardKind(target.kind)) {
+        this.showToast('Рядом нет машины для ремонта шин и бака!');
+        return;
+      }
+      this.cash -= item.price;
+      target.tires = [true, true, true, true];
+      target.fuelLeaking = false;
+      this.applyVehicleDamageVisuals(target);
+      this.audio.playPickup();
+      this.showToast(`Шины накачаны, бак заклеен (${VEHICLE_SPECS[target.kind].name})!`);
+      return;
+    }
+    this.cash -= item.price;
+    this.health = Math.min(100, this.health + item.heal);
+    this.audio.playPickup();
+    this.showToast(`${item.name}: здоровье ${Math.round(this.health)}%`);
+  }
+
+  private findNearestPlayerUsableVehicle(maxRange: number): VehicleEntity | null {
+    if (this.currentVehicle && !isSkateboardKind(this.currentVehicle.kind)) return this.currentVehicle;
+    if (
+      this.lastPlayerVehicle &&
+      this.lastPlayerVehicle.active &&
+      !this.lastPlayerVehicle.wrecked &&
+      Math.hypot(this.lastPlayerVehicle.x - this.px, this.lastPlayerVehicle.z - this.pz) < maxRange
+    ) {
+      return this.lastPlayerVehicle;
+    }
+    let best: VehicleEntity | null = null;
+    let bestDist = maxRange;
+    for (const v of this.vehicles) {
+      if (!v.active || v.wrecked || isSkateboardKind(v.kind)) continue;
+      const d = Math.hypot(v.x - this.px, v.z - this.pz);
+      if (d < bestDist) {
+        bestDist = d;
+        best = v;
+      }
+    }
+    return best;
+  }
+
+  private getNearestGasPumpInfo(
+    x: number,
+    z: number
+  ): { station: GasStationSite; fillCost: number; needsPatch: boolean } | null {
+    const v = this.currentVehicle ?? this.findNearestPlayerUsableVehicle(10);
+    if (!v || v.maxFuel <= 0 || v.wrecked) return null;
+    for (const gs of this.world.gasStations) {
+      for (const p of gs.pumps) {
+        if (Math.hypot(p.x - x, p.z - z) < 6.4) {
+          const litersNeeded = Math.max(0, v.maxFuel - v.fuel);
+          const hasFlat = v.tires.some((ok) => !ok);
+          const needsPatch = v.fuelLeaking || hasFlat;
+          if (litersNeeded < 0.8 && !needsPatch) return null;
+          const fillCost = Math.max(needsPatch ? 40 : 6, Math.round(litersNeeded * 1.9) + (needsPatch ? 40 : 0));
+          return { station: gs, fillCost, needsPatch };
+        }
+      }
+    }
+    return null;
+  }
+
+  public refuelCurrentVehicle(): void {
+    const v = this.currentVehicle ?? this.findNearestPlayerUsableVehicle(10);
+    if (!v || v.maxFuel <= 0) return;
+    const info = this.getNearestGasPumpInfo(v.x, v.z);
+    if (!info) {
+      this.showToast('Подъедьте ближе к колонке АЗС!');
+      return;
+    }
+    if (this.cash < info.fillCost) {
+      this.showToast(`Нужно $${info.fillCost} для заправки!`);
+      return;
+    }
+    this.cash -= info.fillCost;
+    v.fuel = v.maxFuel;
+    v.fuelLeaking = false;
+    v.engineStalled = false;
+    v.tires = [true, true, true, true];
+    this.applyVehicleDamageVisuals(v);
+    this.audio.playPickup();
+    this.showToast(
+      info.needsPatch
+        ? `Полный бак + ремонт шин/бака на ${info.station.name} (-$${info.fillCost})`
+        : `Полный бак на ${info.station.name} (-$${info.fillCost})`
+    );
+    this.emitHudSnapshot();
+  }
+
+  private getNearestHospitalInfo(x: number, z: number): { hospital: HospitalSite; healCost: number } | null {
+    for (const h of this.world.hospitals) {
+      if (Math.hypot(h.entranceX - x, h.entranceZ - z) < 5.5) {
+        return { hospital: h, healCost: 50 };
+      }
+    }
+    return null;
+  }
+
+  public healAtNearestHospital(): void {
+    if (this.currentVehicle || this.wastedTimer > 0) return;
+    const info = this.getNearestHospitalInfo(this.px, this.pz);
+    if (!info) return;
+    if (this.health >= 100) {
+      this.showToast('Ваше здоровье уже 100%!');
+      return;
+    }
+    if (this.cash < info.healCost) {
+      this.showToast(`Нужно $${info.healCost} на приём!`);
+      return;
+    }
+    this.cash -= info.healCost;
+    this.health = 100;
+    this.audio.playPickup();
+    this.showToast(`${info.hospital.name}: здоровье 100% (-$${info.healCost})`);
+    this.emitHudSnapshot();
+  }
+
+  private getNearbyRobbableTarget(): {
+    id: string;
+    name: string;
+    x: number;
+    z: number;
+    rewardEstimate: number;
+    cooldownLeft: number;
+  } | null {
+    if (this.currentVehicle || this.wastedTimer > 0 || this.bustedTimer > 0) return null;
+    for (const b of this.world.buildings) {
+      if (!b.serviceType) continue;
+      if (
+        b.serviceType !== 'grocery' &&
+        b.serviceType !== 'food' &&
+        b.serviceType !== 'clothing' &&
+        b.serviceType !== 'barber' &&
+        b.serviceType !== 'pharmacy' &&
+        b.serviceType !== 'weapons'
+      ) {
+        continue;
+      }
+      const inside =
+        this.px >= b.minX - 0.5 && this.px <= b.maxX + 0.5 && this.pz >= b.minZ - 0.5 && this.pz <= b.maxZ + 0.5;
+      if (inside || Math.hypot(this.px - b.centerX, this.pz - b.centerZ) < 6.0) {
+        const id = `shop_${b.name}`;
+        return {
+          id,
+          name: b.name,
+          x: b.centerX,
+          z: b.centerZ,
+          rewardEstimate: b.serviceType === 'weapons' ? 780 : b.serviceType === 'grocery' ? 520 : 420,
+          cooldownLeft: Math.ceil(this.robberyCooldowns.get(id) ?? 0),
+        };
+      }
+    }
+    for (const gs of this.world.gasStations) {
+      if (Math.hypot(this.px - gs.kioskX, this.pz - gs.kioskZ) < 4.5) {
+        const id = `gas_${gs.name}`;
+        return {
+          id,
+          name: `${gs.name} · Касса`,
+          x: gs.kioskX,
+          z: gs.kioskZ,
+          rewardEstimate: 640,
+          cooldownLeft: Math.ceil(this.robberyCooldowns.get(id) ?? 0),
+        };
+      }
+    }
+    return null;
+  }
+
+  public startRobbery(): void {
+    if (this.activeRobbery) return;
+    const tgt = this.getNearbyRobbableTarget();
+    if (!tgt) {
+      this.showToast('Подойдите к кассе магазина или АЗС!');
+      return;
+    }
+    if (tgt.cooldownLeft > 0) {
+      this.showToast(`Касса пуста ещё ${tgt.cooldownLeft}с!`);
+      return;
+    }
+    this.activeRobbery = {
+      id: tgt.id,
+      name: tgt.name,
+      x: tgt.x,
+      z: tgt.z,
+      progress: 0,
+      duration: 4.0,
+      alarmTriggered: false,
+    };
+    this.audio.playRadioBeep();
+    this.showToast(`Ограбление: ${tgt.name}! Не отходите от кассы!`);
+    this.emitHudSnapshot();
   }
 
   public getShopBuildings(): { name: string; x: number; z: number; serviceType: ShopType }[] {
@@ -3230,7 +3658,7 @@ export class GameEngine {
     }
 
     for (let pass = 0; pass < 3; pass++) {
-      const resolved = this.resolveCircleColliders(x, z, 2.2, false);
+      const resolved = this.resolveCircleColliders(x, z, 2.2, false, this.world.groundHeightAt(x, z, 0));
       x = resolved.x;
       z = resolved.z;
     }
@@ -3505,7 +3933,13 @@ export class GameEngine {
     if (this.wastedTimer > 0 || this.bustedTimer > 0 || this.currentVehicle) return false;
     const bus = this.findNearestBus(6.6);
     if (!bus) return false;
+    const BUS_FARE = 6;
+    if (this.cash < BUS_FARE) {
+      this.showToast(`Недостаточно денег на проезд (нужно $${BUS_FARE})`);
+      return false;
+    }
     if (this.isDancing) this.stopDance();
+    this.cash -= BUS_FARE;
     this.currentVehicle = bus;
     this.passengerMode = 'bus';
     this.isSwimming = false;
@@ -3514,9 +3948,10 @@ export class GameEngine {
     this.protagonist.root.visible = false;
     if (bus.rig.driverMesh) bus.rig.driverMesh.visible = true;
     this.camYaw = bus.yaw + Math.PI;
+    this.audio.playPickup();
     this.audio.playDoor();
     const route = BUS_ROUTES[bus.busRouteIdx ?? 0];
-    this.showToast(`Вы сели в автобус №${route.routeNum} (${route.name})`);
+    this.showToast(`Проезд -$${BUS_FARE} · Автобус №${route.routeNum} (${route.name})`);
     this.emitHudSnapshot();
     return true;
   }
@@ -3556,7 +3991,7 @@ export class GameEngine {
     const z = seg.axis === 'x' ? seg.coord + sideSign * curbLaneDist : road.z;
     const rawPedX = seg.axis === 'x' ? road.x : seg.coord + sideSign * sidewalkDist;
     const rawPedZ = seg.axis === 'x' ? seg.coord + sideSign * sidewalkDist : road.z;
-    const resolvedPed = this.resolveCircleColliders(rawPedX, rawPedZ, 0.5, false);
+    const resolvedPed = this.resolveCircleColliders(rawPedX, rawPedZ, 0.5, false, this.world.groundHeightAt(rawPedX, rawPedZ, 0));
     return {
       name,
       x,
@@ -3599,9 +4034,13 @@ export class GameEngine {
         tries++;
       }
       const dist = Math.hypot(b.x - a.x, b.z - a.z);
+      const isExpress = i === 1 || Math.random() < 0.34;
       const isVip = dist > 550;
-      const tierLabel = isVip ? 'Комфорт+' : dist > 300 ? 'Комфорт' : 'Эконом';
-      const fare = Math.max(95, Math.round((80 + dist * 0.25) * (isVip ? 1.35 : 1.0)));
+      const tierLabel = isExpress ? 'СРОЧНЫЙ VIP' : isVip ? 'Комфорт+' : dist > 300 ? 'Комфорт' : 'Эконом';
+      const baseFare = Math.max(95, Math.round((80 + dist * 0.25) * (isVip ? 1.35 : 1.0)));
+      const fare = isExpress ? Math.round(baseFare * 1.65) : baseFare;
+      const baseTime = Math.max(42, Math.round(dist * 0.145 + 24));
+      const timeLimit = isExpress ? Math.max(30, Math.round(baseTime * 0.72)) : baseTime;
       orders.push({
         id: `ord_${Date.now()}_${i}_${Math.floor(Math.random() * 999)}`,
         passengerName: names[(i + Math.floor(Math.random() * names.length)) % names.length],
@@ -3615,6 +4054,8 @@ export class GameEngine {
         dropoffX: b.x,
         dropoffZ: b.z,
         fare,
+        isExpress,
+        timeLimit,
       });
     }
     this.availableTaxiOrders = orders;
@@ -3730,29 +4171,260 @@ export class GameEngine {
     this.workTaxiSpawnTarget = null;
     this.driverOnShift = true;
     this.orderCrashCount = 0;
-    this.activeTaxiOrder = { ...found, stage: 'to_pickup', pedBoardingTimer: 0 };
+    const pickupDist = Math.hypot(found.pickupX - this.px, found.pickupZ - this.pz);
+    const pickupTimeLimit = Math.max(38, Math.round(pickupDist * 0.16 + 26));
+    this.activeTaxiOrder = {
+      ...found,
+      stage: 'to_pickup',
+      pedBoardingTimer: 0,
+      timeLeft: pickupTimeLimit,
+    };
     this.availableTaxiOrders = this.availableTaxiOrders.filter((o) => o.id !== orderId);
+    this.gpsRouteKey = '';
     this.audio.playRadioBeep();
-    this.speakLine(`Заказ принят! Заберите клиента: ${found.passengerName} — ${found.fromName}.`);
-    this.showToast(`Едьте к клиенту: ${found.fromName}`);
+    this.speakLine(
+      found.isExpress
+        ? `Срочный заказ! Заберите клиента ${found.passengerName} как можно быстрее!`
+        : `Заказ принят! Заберите клиента: ${found.passengerName} — ${found.fromName}.`
+    );
+    this.showToast(
+      found.isExpress
+        ? `СРОЧНЫЙ ЗАКАЗ (${pickupTimeLimit}с): ${found.fromName}`
+        : `Едьте к клиенту (${pickupTimeLimit}с): ${found.fromName}`
+    );
     this.emitHudSnapshot();
     return { ok: true, message: `Заказ взят! Едьте за клиентом: ${found.fromName}` };
   }
 
   public cancelTaxiOrder(): void {
+    if (this.activeTaxiOrder) {
+      this.taxiStreak = 0;
+    }
     this.activeTaxiOrder = null;
     this.workTaxiSpawnTarget = null;
     this.taxiBeacon.visible = false;
     this.taxiClientPed.root.visible = false;
-    this.showToast('Заказ отменён');
+    this.gpsRouteKey = '';
+    this.showToast('Заказ отменён (серия сброшена)');
+    this.emitHudSnapshot();
+  }
+
+  private getMaxStamina(): number {
+    return 100 + (this.playerStats.staminaLevel - 1) * 20;
+  }
+
+  private getMaxOxygen(): number {
+    return 100 + (this.playerStats.oxygenLevel - 1) * 22;
+  }
+
+  private getTaxiMultiplier(): number {
+    return Math.min(3.0, Number((1 + this.taxiStreak * 0.25).toFixed(2)));
+  }
+
+  private gainPlayerStatXp(stat: 'stamina' | 'strength' | 'oxygen', xpAmount: number): boolean {
+    let leveledUp = false;
+    if (stat === 'stamina' && this.playerStats.staminaLevel < 10) {
+      this.playerStats.staminaXp += xpAmount;
+      while (this.playerStats.staminaXp >= 100 && this.playerStats.staminaLevel < 10) {
+        this.playerStats.staminaXp -= 100;
+        this.playerStats.staminaLevel++;
+        leveledUp = true;
+      }
+      if (leveledUp) {
+        this.stamina = this.getMaxStamina();
+        this.showToast(`Выносливость повышена до Ур. ${this.playerStats.staminaLevel}!`);
+      }
+    } else if (stat === 'strength' && this.playerStats.strengthLevel < 10) {
+      this.playerStats.strengthXp += xpAmount;
+      while (this.playerStats.strengthXp >= 100 && this.playerStats.strengthLevel < 10) {
+        this.playerStats.strengthXp -= 100;
+        this.playerStats.strengthLevel++;
+        leveledUp = true;
+      }
+      if (leveledUp) {
+        this.showToast(`Сила и урон повышены до Ур. ${this.playerStats.strengthLevel}!`);
+      }
+    } else if (stat === 'oxygen' && this.playerStats.oxygenLevel < 10) {
+      this.playerStats.oxygenXp += xpAmount;
+      while (this.playerStats.oxygenXp >= 100 && this.playerStats.oxygenLevel < 10) {
+        this.playerStats.oxygenXp -= 100;
+        this.playerStats.oxygenLevel++;
+        leveledUp = true;
+      }
+      if (leveledUp) {
+        this.oxygen = this.getMaxOxygen();
+        this.audio.playPickup();
+        this.showToast(`Объём лёгких вырос: Ур. ${this.playerStats.oxygenLevel}!`);
+      }
+    }
+    savePlayerStats(this.playerStats);
+    return leveledUp;
+  }
+
+  public buyGymItem(id: GymItemId): void {
+    const item = GYM_CATALOG.find((g) => g.id === id);
+    if (!item) return;
+    if (this.cash < item.price) {
+      this.showToast(`Нужно $${item.price}`);
+      return;
+    }
+    this.cash -= item.price;
+    this.audio.playPickup();
+    let msg = `Тренировка: ${item.name}`;
+    if (item.staminaXp > 0) this.gainPlayerStatXp('stamina', item.staminaXp);
+    if (item.strengthXp > 0) this.gainPlayerStatXp('strength', item.strengthXp);
+    this.stamina = this.getMaxStamina();
+    this.staminaExhausted = false;
+    this.showToast(msg);
     this.emitHudSnapshot();
   }
 
   public setGpsTarget(x: number, z: number, label: string): void {
-    this.taxiBeacon.position.set(x, this.world.groundHeightAt(x, z), z);
-    this.taxiBeaconMat.color.setHex(0x38bdf8);
+    this.waypoint = { x: Math.round(x), z: Math.round(z), label };
+    this.gpsRouteKey = '';
+    this.taxiBeacon.position.set(x, Math.max(0, this.world.groundHeightAt(x, z)), z);
+    this.taxiBeaconMat.color.setHex(0xd946ef);
     this.taxiBeacon.visible = true;
-    this.showToast(`Метка на карте: ${label}`);
+    this.updateGpsNavigator(0, true);
+    this.showToast(`Метка поставлена: ${label}`);
+    this.emitHudSnapshot();
+  }
+
+  public clearGpsWaypoint(): void {
+    this.waypoint = null;
+    this.gpsRouteKey = '';
+    if (!this.activeTaxiOrder && !this.workTaxiSpawnTarget) {
+      this.taxiBeacon.visible = false;
+    }
+    this.updateGpsNavigator(0, true);
+    this.showToast('Метка убрана');
+    this.emitHudSnapshot();
+  }
+
+  private resolveActiveGpsTarget(): { x: number; z: number; color: string; hex: number; label: string } | null {
+    if (this.activeTaxiOrder) {
+      const toPickup = this.activeTaxiOrder.stage === 'to_pickup';
+      return {
+        x: toPickup ? this.activeTaxiOrder.pickupX : this.activeTaxiOrder.dropoffX,
+        z: toPickup ? this.activeTaxiOrder.pickupZ : this.activeTaxiOrder.dropoffZ,
+        color: this.activeTaxiOrder.isExpress ? '#fbbf24' : toPickup ? '#facc15' : '#22c55e',
+        hex: this.activeTaxiOrder.isExpress ? 0xfbbf24 : toPickup ? 0xfacc15 : 0x22c55e,
+        label: toPickup ? `Клиент: ${this.activeTaxiOrder.fromName}` : this.activeTaxiOrder.toName,
+      };
+    }
+    if (this.waypoint) {
+      return {
+        x: this.waypoint.x,
+        z: this.waypoint.z,
+        color: '#e879f9',
+        hex: 0xd946ef,
+        label: this.waypoint.label,
+      };
+    }
+    const missionDef = this.activeMissionId ? MISSIONS.find((m) => m.id === this.activeMissionId) : null;
+    if (missionDef) {
+      const step = missionDef.steps[this.missionStepIdx];
+      if (step) {
+        return { x: step.x, z: step.z, color: '#ef4444', hex: 0xef4444, label: missionDef.title };
+      }
+    }
+    const storyObj = getCurrentChapterObjective(this.storyState);
+    if (this.storyState.started && this.storyState.chapter > 0 && this.storyState.chapter < 6 && storyObj) {
+      return { x: storyObj.x, z: storyObj.z, color: '#22d3ee', hex: 0x22d3ee, label: storyObj.chapterTitle };
+    }
+    return null;
+  }
+
+  private updateGpsNavigator(dt: number, force = false): void {
+    const target = this.resolveActiveGpsTarget();
+    if (!target) {
+      this.gpsRoute = [];
+      for (const c of this.gpsChevrons) c.visible = false;
+      return;
+    }
+
+    // Auto-clear custom waypoint when player reaches it!
+    if (this.waypoint && !this.activeTaxiOrder && Math.hypot(this.px - this.waypoint.x, this.pz - this.waypoint.z) < 12) {
+      this.waypoint = null;
+      this.gpsRoute = [];
+      this.taxiBeacon.visible = false;
+      for (const c of this.gpsChevrons) c.visible = false;
+      this.audio.playPickup();
+      this.showToast('Вы прибыли к метке!');
+      return;
+    }
+
+    this.gpsRouteTimer -= dt;
+    const key = `${Math.round(this.px / 14)}_${Math.round(this.pz / 14)}_${Math.round(target.x)}_${Math.round(target.z)}`;
+    if (force || key !== this.gpsRouteKey || this.gpsRouteTimer <= 0) {
+      this.gpsRouteKey = key;
+      this.gpsRouteTimer = 1.2;
+      const raw = findRoadRoute(this.px, this.pz, target.x, target.z);
+      const pts: { x: number; z: number }[] = [{ x: this.px, z: this.pz }];
+      for (const p of raw) pts.push({ x: p.x, z: p.z });
+      pts.push({ x: target.x, z: target.z });
+      this.gpsRoute = pts;
+    }
+
+    // Place animated 3D chevron arrows along the road route ahead of the player
+    let chevIdx = 0;
+    const spacing = 11.5;
+    let accumDist = 0;
+    let nextDrop = 6 + ((this.elapsed * 7) % spacing);
+    const showTrail = !this.activeCutscene && !this.isUnderwater && this.gpsRoute.length >= 2;
+    for (let i = 0; showTrail && i < this.gpsRoute.length - 1 && chevIdx < this.gpsChevrons.length; i++) {
+      const a = this.gpsRoute[i];
+      const b = this.gpsRoute[i + 1];
+      const segDx = b.x - a.x;
+      const segDz = b.z - a.z;
+      const segLen = Math.hypot(segDx, segDz);
+      if (segLen < 0.5) continue;
+      while (nextDrop <= accumDist + segLen && chevIdx < this.gpsChevrons.length) {
+        if (nextDrop > 195) break;
+        const t = (nextDrop - accumDist) / segLen;
+        const cx = a.x + segDx * t;
+        const cz = a.z + segDz * t;
+        const cy = Math.max(0.28, this.world.groundHeightAt(cx, cz) + 0.32);
+        const mesh = this.gpsChevrons[chevIdx++];
+        mesh.position.set(cx, cy, cz);
+        mesh.rotation.y = Math.atan2(segDx, segDz);
+        (mesh.material as THREE.MeshBasicMaterial).color.setHex(target.hex);
+        mesh.visible = true;
+        nextDrop += spacing;
+      }
+      accumDist += segLen;
+    }
+    for (let i = chevIdx; i < this.gpsChevrons.length; i++) {
+      this.gpsChevrons[i].visible = false;
+    }
+  }
+
+  private updateSinkingVehicles(dt: number): void {
+    for (const v of this.vehicles) {
+      if (!v.active || v === this.currentVehicle || isBoatKind(v.kind) || isSkateboardKind(v.kind)) continue;
+      if (this.world.isDeepWater(v.x, v.z)) {
+        const wy = this.world.getWaterSurfaceY(v.x, v.z, this.elapsed);
+        v.sinking = true;
+        v.isTraffic = false;
+        v.sinkDepth = Math.min(6.6, (v.sinkDepth ?? 0) + 0.72 * dt);
+        v.vx *= Math.exp(-3.0 * dt);
+        v.vz *= Math.exp(-3.0 * dt);
+        v.x += v.vx * dt;
+        v.z += v.vz * dt;
+        v.y = wy - 0.35 - v.sinkDepth;
+        if (v.sinkDepth > 1.6 && !v.wrecked) {
+          v.wrecked = true;
+          v.hp = 0;
+        }
+        v.pitchAngle = THREE.MathUtils.damp(v.pitchAngle, 0.24, 3.0, dt);
+        v.rig.root.position.set(v.x, v.y, v.z);
+        v.rig.root.rotation.order = 'YXZ';
+        v.rig.root.rotation.set(v.pitchAngle, v.yaw, Math.sin(this.elapsed * 2 + v.id) * 0.08);
+        if (v.sinkDepth < 4.5 && Math.random() < 0.14) {
+          this.spawnSmokePuff(v.x, wy + 0.12, v.z, 0xe0f2fe, 0.38, 0.55);
+        }
+      }
+    }
   }
 
   public phoneServiceCall(service: 'ambulance' | 'lawyer' | 'mechanic' | 'mission'): { ok: boolean; message: string } {
@@ -3947,7 +4619,8 @@ export class GameEngine {
     dmg: number,
     impactVx = 0,
     impactVz = 0,
-    impactLift = 0
+    impactLift = 0,
+    byPlayer = true
   ): void {
     if (ped.traumaState === 'dead') return;
     const wasDowned = ped.traumaState === 'downed';
@@ -3970,21 +4643,20 @@ export class GameEngine {
       ped.tumbleSign = Math.random() < 0.5 ? 1 : -1;
     }
 
-    if (ped.isCallingPolice && ped.hp > 0) {
+    if (byPlayer && ped.isCallingPolice && ped.hp > 0) {
       ped.isCallingPolice = false;
       ped.callTimer = 0;
       ped.witnessMarker.visible = false;
       this.showToast('Вызов полиции предотвращён!');
     }
 
-    // Police immediately react when witnessing ANY assault or hit-and-run on a civilian!
-    if (this.isPoliceSeeingPlayer(42) || this.isPoliceNearby(28)) {
+    // Police only blame the player when the PLAYER actually hits/shoots the civilian!
+    if (byPlayer && (this.isPoliceSeeingPlayer(40) || this.isPoliceNearby(26))) {
       this.reportCrime(1, true);
     }
 
     if (ped.hp > 0 && ped.hp < 70) {
       ped.traumaState = 'injured';
-      // Mild injuries can still trigger an alert for medical response if severe
       if (ped.hp < 35 && this.ems.state === 'idle') {
         this.dispatchAmbulanceFor(ped);
       }
@@ -3996,30 +4668,32 @@ export class GameEngine {
       ped.isCallingPolice = false;
       ped.callTimer = 0;
       ped.witnessMarker.visible = false;
-      this.audio.playPickup();
+      if (byPlayer) this.audio.playPickup();
 
-      // WHO/trauma triage: severe overkill (<= -55 HP, e.g., >=70 km/h hit or point-blank blast) is instantly fatal;
-      // otherwise civilian enters 'downed' critical state awaiting real EMS Ambulance resuscitation!
       if (ped.hp <= -55) {
         ped.traumaState = 'dead';
         ped.respawnTimer = 18;
-        this.cash += 85;
-        if (wasWitness) {
-          this.showToast('Вызов полиции предотвращён!');
-        } else {
-          this.reportCrime(1, false);
+        if (byPlayer) {
+          this.cash += 85;
+          if (wasWitness) {
+            this.showToast('Вызов полиции предотвращён!');
+          } else {
+            this.reportCrime(1, false);
+          }
         }
       } else {
         ped.traumaState = 'downed';
         ped.hp = 0;
-        ped.downedTimer = 55; // Golden-hour pre-hospital window waiting for Ambulance!
+        ped.downedTimer = 55;
         ped.emsClaimed = false;
         this.dispatchAmbulanceFor(ped);
-        this.showToast('Пострадавший без сознания — вызвана Скорая помощь!');
-        if (wasWitness) {
-          this.showToast('Вызов полиции предотвращён!');
-        } else {
-          this.addCrimeHeat(55, false);
+        if (byPlayer) {
+          this.showToast('Пострадавший без сознания — вызвана Скорая помощь!');
+          if (wasWitness) {
+            this.showToast('Вызов полиции предотвращён!');
+          } else {
+            this.addCrimeHeat(55, false);
+          }
         }
       }
     } else if (wasDowned && ped.hp <= -35) {
@@ -4033,7 +4707,8 @@ export class GameEngine {
     dmg: number,
     impactVx = 0,
     impactVz = 0,
-    impactLift = 0
+    impactLift = 0,
+    byPlayer = true
   ): void {
     if (!off.active || off.hp <= 0) return;
     off.hp -= dmg;
@@ -4045,18 +4720,20 @@ export class GameEngine {
       off.tumbleSign = Math.random() < 0.5 ? 1 : -1;
     }
 
-    // Attacking or shooting ANY police/OMON/Army unit immediately triggers wanted level & pursuit!
-    this.lastKnownPlayerX = this.px;
-    this.lastKnownPlayerZ = this.pz;
-    this.hasPoliceVisual = true;
-    this.policeLostVisualTimer = 0;
-    if (this.wantedLevel === 0) {
-      this.addWanted(1, false);
-      this.showToast('Нападение на полицию! Вы в розыске!');
-    } else if (off.hp <= 0) {
-      this.addCrimeHeat(off.tier === 'army' ? 120 : off.tier === 'omon' ? 100 : 85, true);
-    } else {
-      this.addCrimeHeat(28, true);
+    // Only blame player when player actually attacks/hits an officer (NOT AI traffic collisions!)
+    if (byPlayer) {
+      this.lastKnownPlayerX = this.px;
+      this.lastKnownPlayerZ = this.pz;
+      this.hasPoliceVisual = true;
+      this.policeLostVisualTimer = 0;
+      if (this.wantedLevel === 0) {
+        this.addWanted(1, false);
+        this.showToast('Нападение на полицию! Вы в розыске!');
+      } else if (off.hp <= 0) {
+        this.addCrimeHeat(off.tier === 'army' ? 120 : off.tier === 'omon' ? 100 : 85, true);
+      } else {
+        this.addCrimeHeat(28, true);
+      }
     }
 
     if (off.hp <= 0) {
@@ -4064,9 +4741,11 @@ export class GameEngine {
       off.rig.root.visible = false;
       off.rig.root.rotation.x = 0;
       off.respawnTimer = 10;
-      const bounty = off.tier === 'army' ? 220 : off.tier === 'omon' ? 160 : 100;
-      this.cash += bounty;
-      this.audio.playPickup();
+      if (byPlayer) {
+        const bounty = off.tier === 'army' ? 220 : off.tier === 'omon' ? 160 : 100;
+        this.cash += bounty;
+        this.audio.playPickup();
+      }
     }
   }
 
@@ -4195,6 +4874,319 @@ export class GameEngine {
       }
     }
     return { x: nx, z: nz, hit };
+  }
+
+  private getVehicleCgHeight(kind: VehicleKind): number {
+    if (kind === 'bus') return 1.25;
+    if (kind === 'suv' || kind === 'omon_van' || kind === 'army_truck' || kind === 'ambulance') return 0.92;
+    if (kind === 'army_tank') return 0.85;
+    if (kind === 'sports') return 0.48;
+    if (kind === 'muscle') return 0.56;
+    return 0.62;
+  }
+
+  private computeRotatedHullMetrics(
+    kind: VehicleKind,
+    spec: { width: number; length: number; height: number; wheelBase: number },
+    pitch: number,
+    roll: number
+  ): { minRelY: number; localCmX: number; rotCmY: number; localCmZ: number; cgHeight: number } {
+    const cgH = this.getVehicleCgHeight(kind);
+    const cosP = Math.cos(pitch);
+    const sinP = Math.sin(pitch);
+    const cosR = Math.cos(roll);
+    const sinR = Math.sin(roll);
+
+    const localCmX = -cgH * sinR;
+    const rotCmY = cgH * cosR * cosP;
+    const localCmZ = cgH * cosR * sinP;
+
+    const halfW = spec.width * 0.5;
+    const halfL = spec.length * 0.5;
+    const halfWb = spec.wheelBase * 0.5;
+    const h = spec.height;
+    const boxy =
+      kind === 'bus' || kind === 'omon_van' || kind === 'army_truck' || kind === 'ambulance' || kind === 'suv';
+    const roofW = halfW * (boxy ? 0.94 : 0.8);
+    const roofL = halfL * (boxy ? 0.92 : 0.56);
+    const shoulderY = h * (boxy ? 0.55 : 0.48);
+
+    let minWorldY = Infinity;
+    const checkVert = (lx: number, ly: number, lz: number) => {
+      const y = (lx * sinR + ly * cosR) * cosP - lz * sinP;
+      if (y < minWorldY) minWorldY = y;
+    };
+
+    const wTire = halfW * 0.92;
+    const wBumper = halfW * 0.94;
+    const lBumper = halfL * 0.96;
+    const lSide = halfL * 0.9;
+    for (const sx of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        checkVert(sx * wTire, 0, sz * halfWb);
+        checkVert(sx * wBumper, 0.28, sz * lBumper);
+        checkVert(sx * halfW, shoulderY, sz * lSide);
+        checkVert(sx * roofW, h, sz * roofL);
+      }
+    }
+
+    return {
+      minRelY: minWorldY - rotCmY,
+      localCmX,
+      rotCmY,
+      localCmZ,
+      cgHeight: cgH,
+    };
+  }
+
+  private applyVehicleRootTransform(
+    v: VehicleEntity,
+    cmY: number,
+    metrics: { minRelY: number; localCmX: number; rotCmY: number; localCmZ: number }
+  ): void {
+    const cy = Math.cos(v.yaw);
+    const sy = Math.sin(v.yaw);
+    const wCmX = metrics.localCmX * cy + metrics.localCmZ * sy;
+    const wCmZ = -metrics.localCmX * sy + metrics.localCmZ * cy;
+    const fullBodyRoll = v.airborne || v.isInverted || Math.abs(normalizeAngle(v.rollAngle)) > 0.22;
+    v.rig.root.rotation.order = 'YXZ';
+    v.rig.root.rotation.set(
+      v.pitchAngle,
+      v.yaw,
+      fullBodyRoll ? v.rollAngle : v.rig.bodyGroup ? 0 : v.rollAngle
+    );
+    v.rig.root.position.set(v.x - wCmX, cmY - v.mudSink - metrics.rotCmY, v.z - wCmZ);
+  }
+
+  private syncVehicleVisualTransform(v: VehicleEntity): void {
+    if (isBoatKind(v.kind) || isSkateboardKind(v.kind)) {
+      v.rig.root.position.set(v.x, v.y, v.z);
+      return;
+    }
+    const spec = VEHICLE_SPECS[v.kind];
+    const fullBodyRoll = v.airborne || v.isInverted || Math.abs(normalizeAngle(v.rollAngle)) > 0.22;
+    const rootRoll = fullBodyRoll ? v.rollAngle : v.rig.bodyGroup ? 0 : v.rollAngle;
+    const metrics = this.computeRotatedHullMetrics(v.kind, spec, v.pitchAngle, rootRoll);
+    const cmY = v.y - metrics.minRelY;
+    this.applyVehicleRootTransform(v, cmY, metrics);
+  }
+
+  private stepVehicleVerticalAndRollover(
+    v: VehicleEntity,
+    spec: VehicleSpec,
+    surf: { surface: SurfaceKind; puddleDepth: number },
+    prevY: number,
+    vForward: number,
+    vLateral: number,
+    accelInput: number,
+    steerVal: number,
+    isPlayer: boolean,
+    dt: number
+  ): {
+    axleMidY: number;
+    roadSlopePitch: number;
+    terrainRoll: number;
+    dynamicDivePitch: number;
+    fullBodyRoll: boolean;
+    cmY: number;
+  } {
+    const absFwd = Math.abs(vForward);
+    const fwdX = Math.sin(v.yaw);
+    const fwdZ = Math.cos(v.yaw);
+    const rightX = -Math.cos(v.yaw);
+    const rightZ = Math.sin(v.yaw);
+
+    const groundY = this.world.groundHeightAt(v.x, v.z, v.y);
+    const halfWb = spec.wheelBase * 0.5;
+    const halfTrack = spec.width * 0.46;
+    const frontY = this.world.groundHeightAt(v.x + fwdX * halfWb, v.z + fwdZ * halfWb, v.y);
+    const rearY = this.world.groundHeightAt(v.x - fwdX * halfWb, v.z - fwdZ * halfWb, v.y);
+    const leftY = this.world.groundHeightAt(v.x - rightX * halfTrack, v.z - rightZ * halfTrack, v.y);
+    const rightY = this.world.groundHeightAt(v.x + rightX * halfTrack, v.z + rightZ * halfTrack, v.y);
+    const roadSlopePitch = Math.atan2(rearY - frontY, spec.wheelBase);
+    const terrainRoll = Math.atan2(leftY - rightY, spec.width);
+    const axleMidY = Math.max(groundY, (frontY + rearY) * 0.5);
+
+    const prevFullRoll = v.airborne || v.isInverted || Math.abs(normalizeAngle(v.rollAngle)) > 0.22;
+    const prevRootRoll = prevFullRoll ? v.rollAngle : v.rig.bodyGroup ? 0 : v.rollAngle;
+    const prevMetrics = this.computeRotatedHullMetrics(v.kind, spec, v.pitchAngle, prevRootRoll);
+    let cmY = v.y - prevMetrics.minRelY;
+
+    const rampProgress = isPlayer ? this.world.getStuntRampProgress(v.x, v.z) : null;
+    if (rampProgress !== null && rampProgress >= 0.72 && v.y <= axleMidY + 0.14 && absFwd > 9) {
+      v.vy = Math.max(v.vy, absFwd * 0.3);
+      v.pitchVel = -Math.min(1.4, absFwd * 0.032);
+      v.airborne = true;
+    } else if (!v.airborne && prevY > axleMidY + 0.18 && absFwd > 13 && !v.isInverted) {
+      const crestSlopeVy = Math.max(0, vForward * ((frontY - rearY) / Math.max(0.5, spec.wheelBase)));
+      if (crestSlopeVy > 1.2) {
+        v.vy = Math.max(v.vy, crestSlopeVy);
+        v.pitchVel = THREE.MathUtils.clamp(-crestSlopeVy * 0.12, -1.2, 1.2);
+        v.airborne = true;
+      }
+    }
+
+    const prevVy = v.vy;
+    v.vy -= 21 * dt;
+    cmY += v.vy * dt;
+
+    const massKg = spec.mass;
+    const rollWeight = THREE.MathUtils.clamp(massKg / 1500, 0.8, 2.05);
+    v.suspVel += (-v.suspOffset * spec.suspStiffness - v.suspVel * spec.suspDamping) * dt;
+    v.suspOffset = THREE.MathUtils.clamp(v.suspOffset + v.suspVel * dt, -0.24, 0.2);
+
+    const dynamicDivePitch = -accelInput * 0.056 * Math.min(1.45, rollWeight);
+    const targetPitch =
+      (rampProgress !== null ? -0.2 : roadSlopePitch) + (v.rig.bodyGroup ? 0 : dynamicDivePitch);
+    const speedFactor = absFwd > 0.08 ? THREE.MathUtils.clamp(absFwd / 3.4, 0.38, 1.0) : 0;
+    const targetRoll = THREE.MathUtils.clamp(
+      (-vLateral * 0.02 + steerVal * speedFactor * 0.04) * Math.min(1.55, rollWeight),
+      -0.14,
+      0.14
+    );
+
+    const cgHeight = prevMetrics.cgHeight;
+    const ssf = (spec.width * 0.48) / cgHeight;
+    const tipAngle = Math.atan2(spec.width * 0.48, cgHeight);
+    const latAccelG = (vForward * v.angularVel) / 9.81;
+    const effectiveLatG =
+      Math.abs(latAccelG) * 0.46 + Math.abs(vLateral) * 0.048 + Math.abs(Math.sin(terrainRoll)) * 1.1;
+    const rollThreshold = ssf * (surf.surface === 'dry' ? 0.94 : 1.14);
+
+    const airborneBeforeClamp = v.airborne || cmY + prevMetrics.minRelY > axleMidY + 0.16;
+    const carSpeed = Math.hypot(v.vx, v.vz);
+
+    if (airborneBeforeClamp) {
+      v.rollAngle = normalizeAngle(v.rollAngle + v.rollVel * dt);
+      v.pitchAngle = normalizeAngle(v.pitchAngle + v.pitchVel * dt);
+      v.rollVel *= Math.exp(-0.28 * dt);
+      v.pitchVel *= Math.exp(-0.28 * dt);
+    } else {
+      const normRoll = normalizeAngle(v.rollAngle);
+      const relRoll = normalizeAngle(normRoll - terrainRoll);
+      if (
+        v.isInverted ||
+        Math.abs(relRoll) > 0.28 ||
+        Math.abs(v.rollVel) > 0.72 ||
+        effectiveLatG > rollThreshold
+      ) {
+        const tipDir = Math.sign(v.angularVel || vLateral || terrainRoll || relRoll || 1);
+        const excessG = Math.max(0, effectiveLatG - rollThreshold * 0.7);
+        const latTorque =
+          Math.abs(relRoll) < tipAngle + 0.18
+            ? tipDir * excessG * 6.4 + Math.sin(terrainRoll) * 3.4
+            : 0;
+
+        let gravTorque = 0;
+        const absRel = Math.abs(relRoll);
+        const rSign = Math.sign(relRoll || tipDir || 1);
+        if (absRel < tipAngle) {
+          gravTorque = -Math.sin(relRoll) * 14.2;
+        } else if (absRel < 2.02) {
+          // Past tipping point up to roof A-pillar: settles realistically onto side (~90 deg) unless momentum flips onto roof!
+          gravTorque = Math.sin(Math.PI * 0.5 - absRel) * rSign * 10.6;
+        } else {
+          // Past A-pillar: gravity rolls smoothly onto roof (~180 deg)!
+          gravTorque = Math.sin(Math.PI - absRel) * rSign * 11.8;
+        }
+
+        const scrapeDamp = absRel > tipAngle ? 4.2 : 1.75;
+        v.rollVel += (gravTorque + latTorque) * dt;
+        v.rollVel *= Math.exp(-scrapeDamp * dt);
+        v.rollAngle = normalizeAngle(normRoll + v.rollVel * dt);
+        v.pitchAngle = THREE.MathUtils.damp(v.pitchAngle, roadSlopePitch, 7.5, dt);
+
+        const newAbsRel = Math.abs(normalizeAngle(v.rollAngle - terrainRoll));
+        if (newAbsRel > tipAngle + 0.14) {
+          if (!v.isInverted) {
+            v.isInverted = true;
+            if (isPlayer) {
+              this.showToast('Машина перевернулась! Нажмите X или «Перевернуть»');
+            }
+          }
+          if (carSpeed > 2.2) {
+            this.damageVehicle(v, carSpeed * 0.45 * dt, 'all');
+            if ((isPlayer || Math.hypot(v.x - this.px, v.z - this.pz) < 60) && Math.random() < 0.45) {
+              this.spawnSmokePuff(v.x, axleMidY + 0.16, v.z, 0xf97316, 0.24, 0.22);
+            }
+          }
+        } else if (newAbsRel < tipAngle * 0.45 && Math.abs(v.rollVel) < 0.85) {
+          v.isInverted = false;
+        }
+      } else {
+        v.rollVel = 0;
+        v.pitchVel = 0;
+        v.isInverted = false;
+        v.pitchAngle = THREE.MathUtils.damp(v.pitchAngle, targetPitch, 11, dt);
+        v.rollAngle = THREE.MathUtils.damp(normRoll, targetRoll + terrainRoll * 0.55, 9.5, dt);
+      }
+    }
+
+    const fullBodyRoll = v.airborne || v.isInverted || Math.abs(normalizeAngle(v.rollAngle)) > 0.22;
+    const newRootRoll = fullBodyRoll ? v.rollAngle : v.rig.bodyGroup ? 0 : v.rollAngle;
+    const newMetrics = this.computeRotatedHullMetrics(v.kind, spec, v.pitchAngle, newRootRoll);
+    const lowestY = cmY + newMetrics.minRelY;
+
+    if (lowestY <= axleMidY) {
+      if (v.airborne && prevVy < -4.2) {
+        const absLandRoll = Math.abs(normalizeAngle(v.rollAngle));
+        if (absLandRoll > 1.82 && prevVy < -7.0) {
+          // Roof slam on landing: heavy crush, shatter glass, sparks, slight bounce
+          const roofDmg = Math.min(32, (-prevVy - 6.0) * 2.2);
+          this.damageVehicle(v, roofDmg, 'all');
+          if (prevVy < -10.0) {
+            v.glassIntact.front = false;
+            v.glassIntact.rear = false;
+            this.applyVehicleDamageVisuals(v);
+          }
+          v.vy = prevVy < -10 ? -prevVy * 0.18 : 0;
+          v.rollVel *= 0.45;
+          v.pitchVel *= 0.4;
+          if (isPlayer || Math.hypot(v.x - this.px, v.z - this.pz) < 60) {
+            this.audio.playCrash();
+            this.spawnSmokePuff(v.x, axleMidY + 0.25, v.z, 0xf97316, 0.32, 0.28);
+            if (isPlayer) {
+              this.camShakeTimer = 0.24;
+              this.camShakeMag = Math.min(0.4, -prevVy * 0.022);
+            }
+          }
+        } else if (absLandRoll > 0.36 && prevVy < -5.2) {
+          // Side/corner landing imparts realistic rollover torque
+          v.rollVel += Math.sign(Math.sin(v.rollAngle) || 1) * Math.min(4.4, (-prevVy - 4.2) * 0.27);
+          v.vy = prevVy < -11.0 ? -prevVy * 0.22 : 0;
+          if (isPlayer || Math.hypot(v.x - this.px, v.z - this.pz) < 60) {
+            this.audio.playCrash();
+          }
+        } else if (prevVy < -11.5) {
+          v.vy = -prevVy * 0.24;
+          v.suspVel += prevVy * 0.32;
+          const impactDmg = Math.min(34, (-prevVy - 10.5) * 2.2);
+          this.damageVehicle(v, impactDmg, 'all');
+          if (isPlayer || Math.hypot(v.x - this.px, v.z - this.pz) < 60) {
+            this.audio.playCrash();
+            this.spawnSmokePuff(v.x, axleMidY + 0.25, v.z, 0xf97316, 0.32, 0.28);
+            if (isPlayer) {
+              this.camShakeTimer = 0.22;
+              this.camShakeMag = Math.min(0.38, -prevVy * 0.02);
+            }
+          }
+        } else {
+          v.suspVel += prevVy * 0.25;
+          v.vy = 0;
+        }
+      } else {
+        v.vy = 0;
+      }
+      cmY = axleMidY - newMetrics.minRelY;
+      v.y = axleMidY;
+      v.airborne = false;
+    } else {
+      v.y = lowestY;
+      v.airborne = lowestY > axleMidY + 0.18;
+    }
+
+    this.applyVehicleRootTransform(v, cmY, newMetrics);
+    return { axleMidY, roadSlopePitch, terrainRoll, dynamicDivePitch, fullBodyRoll, cmY };
   }
 
   /**
@@ -4476,7 +5468,7 @@ export class GameEngine {
   }
 
   private ejectPlayerThroughWindshield(v: VehicleEntity, impactSpeed: number): boolean {
-    if (this.currentVehicle !== v || isBoatKind(v.kind) || this.wastedTimer > 0 || this.bustedTimer > 0) {
+    if (this.currentVehicle !== v || isBoatKind(v.kind) || isSkateboardKind(v.kind) || this.wastedTimer > 0 || this.bustedTimer > 0) {
       return false;
     }
     const fwdX = Math.sin(v.yaw);
@@ -4517,24 +5509,90 @@ export class GameEngine {
 
     this.camShakeTimer = 0.48;
     this.camShakeMag = 0.65;
-    // Heavy windshield crash deals near-lethal direct HP damage (~78-94 HP)
-    if (this.armor > 0) this.armor = Math.max(0, this.armor - 15);
-    const crashDmg = Math.round(THREE.MathUtils.clamp(78 + (impactSpeed - 22.0) * 0.85, 78, 94));
+    // Speed-scaled windshield ejection damage (18 m/s ≈ 32 HP, 30 m/s ≈ 64 HP, 40+ m/s ≈ 94 HP)
+    if (this.armor > 0) this.armor = Math.max(0, this.armor - Math.round(THREE.MathUtils.clamp((impactSpeed - 14) * 0.8, 5, 22)));
+    const crashDmg = Math.round(THREE.MathUtils.clamp(32 + (impactSpeed - 18.0) * 2.7, 30, 94));
     this.takeDamage(crashDmg, true);
-    this.showToast(`ВЫЛЕТ ЧЕРЕЗ ЛОБОВОЕ СТЕКЛО! -${crashDmg} HP`);
+    this.showToast(`ВЫЛЕТ (${Math.round(impactSpeed * 3.6)} км/ч)! -${crashDmg} HP`);
     return true;
   }
 
-  private damageVehicle(v: VehicleEntity, amount: number, side: 'front' | 'rear' | 'all' = 'front'): void {
+  private damageVehicle(
+    v: VehicleEntity,
+    amount: number,
+    side: 'front' | 'rear' | 'left' | 'right' | 'all' = 'front'
+  ): void {
     if (v.wrecked || amount <= 0.5) return;
     v.hp = Math.max(0, v.hp - amount);
     const hitFrac = amount / Math.max(1, v.maxHp);
-    if (side === 'front' || side === 'all') v.frontDamage = Math.min(1, v.frontDamage + hitFrac * 1.4);
-    if (side === 'rear' || side === 'all') v.rearDamage = Math.min(1, v.rearDamage + hitFrac * 1.4);
+    if (side === 'front' || side === 'all') v.frontDamage = Math.min(1, v.frontDamage + hitFrac * 1.45);
+    if (side === 'rear' || side === 'all') v.rearDamage = Math.min(1, v.rearDamage + hitFrac * 1.45);
+    if (side === 'left' || side === 'all') v.leftDamage = Math.min(1, v.leftDamage + hitFrac * 1.55);
+    if (side === 'right' || side === 'all') v.rightDamage = Math.min(1, v.rightDamage + hitFrac * 1.55);
+
+    const spec = VEHICLE_SPECS[v.kind];
+    const fwdX = Math.sin(v.yaw);
+    const fwdZ = Math.cos(v.yaw);
+    const rightX = -Math.cos(v.yaw);
+    const rightZ = Math.sin(v.yaw);
+
+    if (v.frontDamage > 0.28 && !v.glassCracked.front) {
+      v.glassCracked.front = true;
+    }
+    if (v.frontDamage > 0.72 && v.glassIntact.front) {
+      v.glassIntact.front = false;
+      if (Math.hypot(v.x - this.px, v.z - this.pz) < 42) {
+        this.audio.playWindshieldShatter();
+        this.spawnGlassBurst(v.x + fwdX * 0.9, v.y + 1.15, v.z + fwdZ * 0.9, fwdX, fwdZ, 8);
+      }
+    }
+    if (v.rearDamage > 0.42 && v.glassIntact.rear) {
+      v.glassIntact.rear = false;
+      if (Math.hypot(v.x - this.px, v.z - this.pz) < 42) {
+        this.audio.playWindshieldShatter();
+        this.spawnGlassBurst(v.x - fwdX * 1.1, v.y + 1.15, v.z - fwdZ * 1.1, -fwdX, -fwdZ, 7);
+      }
+    }
+    if (v.leftDamage > 0.36 && v.glassIntact.left) {
+      v.glassIntact.left = false;
+      if (Math.hypot(v.x - this.px, v.z - this.pz) < 42) {
+        this.audio.playWindshieldShatter();
+        this.spawnGlassBurst(v.x - rightX * spec.width * 0.45, v.y + 1.1, v.z - rightZ * spec.width * 0.45, -rightX, -rightZ, 6);
+      }
+    }
+    if (v.rightDamage > 0.36 && v.glassIntact.right) {
+      v.glassIntact.right = false;
+      if (Math.hypot(v.x - this.px, v.z - this.pz) < 42) {
+        this.audio.playWindshieldShatter();
+        this.spawnGlassBurst(v.x + rightX * spec.width * 0.45, v.y + 1.1, v.z + rightZ * spec.width * 0.45, rightX, rightZ, 6);
+      }
+    }
+
     this.applyVehicleDamageVisuals(v);
 
     if (v.hp <= 0 && !v.wrecked) {
       this.wreckVehicle(v);
+    }
+  }
+
+  private applyGlassPaneVisual(
+    mesh: THREE.Mesh | undefined,
+    mat: THREE.MeshStandardMaterial | undefined,
+    intact: boolean,
+    cracked: boolean,
+    defaultColor: number,
+    defaultOpacity: number
+  ): void {
+    if (mesh) mesh.visible = intact;
+    if (!mat || !intact) return;
+    if (cracked) {
+      mat.color.setHex(0xe2e8f0);
+      mat.opacity = 0.72;
+      mat.roughness = 0.42;
+    } else {
+      mat.color.setHex(defaultColor);
+      mat.opacity = defaultOpacity;
+      mat.roughness = 0.08;
     }
   }
 
@@ -4548,55 +5606,93 @@ export class GameEngine {
     const hBaseY = rig.baseHoodY ?? 0.86;
     if (rig.frontBumper) {
       rig.frontBumper.position.y = fBaseY - v.frontDamage * 0.18;
-      rig.frontBumper.position.z = fBaseZ + v.frontDamage * 0.08;
-      rig.frontBumper.rotation.z = v.frontDamage * 0.25;
-      rig.frontBumper.rotation.y = v.frontDamage * 0.16;
-      rig.frontBumper.visible = v.frontDamage < 0.86;
+      rig.frontBumper.position.z = fBaseZ + v.frontDamage * 0.08 - v.frontDamage * 0.12;
+      rig.frontBumper.rotation.z = (v.leftDamage - v.rightDamage) * 0.18 + v.frontDamage * 0.18;
+      rig.frontBumper.rotation.y = (v.rightDamage - v.leftDamage) * 0.14;
+      rig.frontBumper.visible = v.frontDamage < 0.88;
     }
     if (rig.rearBumper) {
       rig.rearBumper.position.y = rBaseY - v.rearDamage * 0.17;
-      rig.rearBumper.position.z = rBaseZ - v.rearDamage * 0.08;
-      rig.rearBumper.rotation.z = -v.rearDamage * 0.22;
-      rig.rearBumper.rotation.y = -v.rearDamage * 0.12;
-      rig.rearBumper.visible = v.rearDamage < 0.86;
+      rig.rearBumper.position.z = rBaseZ - v.rearDamage * 0.08 + v.rearDamage * 0.12;
+      rig.rearBumper.rotation.z = (v.rightDamage - v.leftDamage) * 0.18 - v.rearDamage * 0.16;
+      rig.rearBumper.rotation.y = (v.leftDamage - v.rightDamage) * 0.12;
+      rig.rearBumper.visible = v.rearDamage < 0.88;
     }
     if (rig.hoodMesh) {
-      // Buckles & pops open slightly when heavily smashed in front!
-      rig.hoodMesh.rotation.x = 0.08 + (v.frontDamage > 0.25 ? (v.frontDamage - 0.25) * 0.6 : -v.frontDamage * 0.16);
-      rig.hoodMesh.position.y = hBaseY + (v.frontDamage > 0.3 ? (v.frontDamage - 0.3) * 0.14 : 0);
+      rig.hoodMesh.rotation.x = 0.08 + (v.frontDamage > 0.22 ? (v.frontDamage - 0.22) * 0.62 : -v.frontDamage * 0.14);
+      rig.hoodMesh.position.y = hBaseY + (v.frontDamage > 0.28 ? (v.frontDamage - 0.28) * 0.15 : 0);
     }
-    // Slight crooked front wheel camber when heavily damaged
+    if (rig.trunkMesh) {
+      const tBaseY = rig.baseTrunkY ?? 0.82;
+      const tBaseZ = rig.baseTrunkZ ?? -1.6;
+      rig.trunkMesh.rotation.x = -0.05 - (v.rearDamage > 0.25 ? (v.rearDamage - 0.25) * 0.55 : 0);
+      rig.trunkMesh.position.y = tBaseY + (v.rearDamage > 0.28 ? (v.rearDamage - 0.28) * 0.12 : 0);
+      rig.trunkMesh.position.z = tBaseZ + v.rearDamage * 0.08;
+    }
+    if (rig.leftSidePanel && rig.baseLeftPanelX !== undefined) {
+      rig.leftSidePanel.position.x = rig.baseLeftPanelX + v.leftDamage * 0.14;
+      rig.leftSidePanel.rotation.z = -v.leftDamage * 0.16;
+      rig.leftSidePanel.rotation.y = v.leftDamage * 0.08;
+    }
+    if (rig.rightSidePanel && rig.baseRightPanelX !== undefined) {
+      rig.rightSidePanel.position.x = rig.baseRightPanelX - v.rightDamage * 0.14;
+      rig.rightSidePanel.rotation.z = v.rightDamage * 0.16;
+      rig.rightSidePanel.rotation.y = -v.rightDamage * 0.08;
+    }
     if (rig.frontWheelSteers.length >= 2) {
-      const camber = v.frontDamage > 0.35 ? (v.frontDamage - 0.35) * 0.22 : 0;
-      rig.frontWheelSteers[0].rotation.z = -camber;
-      rig.frontWheelSteers[1].rotation.z = camber * 0.7;
+      const camberL = v.frontDamage > 0.35 || v.leftDamage > 0.45 ? Math.max(v.frontDamage - 0.35, v.leftDamage - 0.45) * 0.24 : 0;
+      const camberR = v.frontDamage > 0.35 || v.rightDamage > 0.45 ? Math.max(v.frontDamage - 0.35, v.rightDamage - 0.45) * 0.24 : 0;
+      rig.frontWheelSteers[0].rotation.z = -camberL;
+      rig.frontWheelSteers[1].rotation.z = camberR;
     }
-    if (rig.glassMat) {
-      if (hpFrac < 0.32) {
-        rig.glassMat.color.setHex(0x94a3b8); // shattered milky frosted glass
-        rig.glassMat.opacity = 0.74;
-      } else if (hpFrac < 0.6) {
-        rig.glassMat.color.setHex(0x475569); // cracked darkened glass
-        rig.glassMat.opacity = 0.84;
-      } else {
-        rig.glassMat.color.setHex(0x0f172a);
-        rig.glassMat.opacity = 0.68;
+    if (rig.tireMeshes && rig.wheelSteerPivots) {
+      const baseWY = rig.wheelBaseY ?? 0.36;
+      for (let i = 0; i < 4; i++) {
+        const tm = rig.tireMeshes[i];
+        const sp = rig.wheelSteerPivots[i];
+        if (!tm || !sp) continue;
+        if (!v.tires[i]) {
+          tm.scale.set(1.16, 0.72, 0.72);
+          sp.position.y = baseWY * 0.76;
+        } else {
+          tm.scale.set(1, 1, 1);
+          sp.position.y = baseWY;
+        }
       }
     }
+
+    const isHeavyTint = v.kind === 'suv' || v.kind === 'sports' || v.kind === 'muscle' || v.kind === 'omon_van';
+    const sideTintColor = isHeavyTint ? 0x090d14 : 0x1e293b;
+    const sideTintOpacity = v.kind === 'omon_van' ? 0.68 : isHeavyTint ? 0.52 : 0.26;
+    this.applyGlassPaneVisual(rig.frontGlassMesh, rig.frontGlassMat ?? rig.glassMat, v.glassIntact.front, v.glassCracked.front, 0xbae6fd, 0.24);
+    this.applyGlassPaneVisual(rig.rearGlassMesh, rig.rearGlassMat, v.glassIntact.rear, v.glassCracked.rear, sideTintColor, sideTintOpacity);
+    this.applyGlassPaneVisual(rig.leftGlassMesh, rig.leftGlassMat, v.glassIntact.left, v.glassCracked.left, sideTintColor, sideTintOpacity);
+    this.applyGlassPaneVisual(rig.rightGlassMesh, rig.rightGlassMat, v.glassIntact.right, v.glassCracked.right, sideTintColor, sideTintOpacity);
+
     if (rig.fireGlowMesh) {
       rig.fireGlowMesh.visible = !v.wrecked && hpFrac < 0.22;
     }
+    const nightBoost = this.settings.timeOfDay === 'night' ? 2.4 : 0.72;
+    const hlLeftMat = rig.headlightLeftMat ?? rig.headlightMat;
+    const hlRightMat = rig.headlightRightMat ?? rig.headlightMat;
+    const tlLeftMat = rig.taillightLeftMat ?? rig.taillightMat;
+    const tlRightMat = rig.taillightRightMat ?? rig.taillightMat;
     if (!v.wrecked) {
-      rig.headlightMat.emissiveIntensity =
-        v.frontDamage > 0.62 ? 0.05 : this.settings.timeOfDay === 'night' ? 2.4 * (1 - v.frontDamage * 0.6) : 0.72;
-      rig.taillightMat.emissiveIntensity = v.rearDamage > 0.62 ? 0.05 : 0.6;
+      hlLeftMat.emissiveIntensity =
+        v.frontDamage > 0.58 || v.leftDamage > 0.65 ? 0.04 : nightBoost * (1 - v.frontDamage * 0.5);
+      hlRightMat.emissiveIntensity =
+        v.frontDamage > 0.58 || v.rightDamage > 0.65 ? 0.04 : nightBoost * (1 - v.frontDamage * 0.5);
+      tlLeftMat.emissiveIntensity = v.rearDamage > 0.58 || v.leftDamage > 0.65 ? 0.04 : 0.6;
+      tlRightMat.emissiveIntensity = v.rearDamage > 0.58 || v.rightDamage > 0.65 ? 0.04 : 0.6;
       rig.bodyMat.roughness = Math.min(0.88, 0.22 + (1 - hpFrac) * 0.58);
     } else {
       rig.bodyMat.color.setHex(0x1c1917);
       rig.bodyMat.roughness = 0.96;
       rig.bodyMat.metalness = 0.08;
-      rig.headlightMat.emissiveIntensity = 0;
-      rig.taillightMat.emissiveIntensity = 0;
+      hlLeftMat.emissiveIntensity = 0;
+      hlRightMat.emissiveIntensity = 0;
+      tlLeftMat.emissiveIntensity = 0;
+      tlRightMat.emissiveIntensity = 0;
     }
   }
 
@@ -4605,14 +5701,27 @@ export class GameEngine {
     v.wrecked = false;
     v.frontDamage = 0;
     v.rearDamage = 0;
+    v.leftDamage = 0;
+    v.rightDamage = 0;
+    v.glassIntact = { front: true, rear: true, left: true, right: true };
+    v.glassCracked = { front: false, rear: false, left: false, right: false };
+    v.tires = [true, true, true, true];
+    v.fuelLeaking = false;
+    v.engineStalled = false;
+    v.fuel = v.maxFuel;
+    v.damagedByPlayer = false;
     v.damageSmokeTimer = 0;
+    v.rollAngle = 0;
+    v.rollVel = 0;
+    v.pitchAngle = 0;
+    v.pitchVel = 0;
+    v.isInverted = false;
+    v.airborne = false;
     if (newPaintHex !== undefined) v.paintHex = newPaintHex;
     const rig = v.rig;
     rig.bodyMat.color.setHex(v.paintHex);
     rig.bodyMat.roughness = v.kind === 'army_truck' || v.kind === 'army_tank' || v.kind === 'omon_van' ? 0.62 : 0.22;
     rig.bodyMat.metalness = v.kind === 'army_truck' || v.kind === 'army_tank' || v.kind === 'omon_van' ? 0.28 : 0.5;
-    rig.headlightMat.emissiveIntensity = this.settings.timeOfDay === 'night' ? 2.6 : 0.72;
-    rig.taillightMat.emissiveIntensity = 0.6;
     if (rig.frontBumper) {
       rig.frontBumper.visible = true;
       rig.frontBumper.position.set(0, rig.baseFrontBumperY ?? 0.34, rig.baseFrontBumperZ ?? 2.25);
@@ -4627,15 +5736,24 @@ export class GameEngine {
       rig.hoodMesh.rotation.x = v.kind === 'sports' ? 0.12 : 0.06;
       rig.hoodMesh.position.y = rig.baseHoodY ?? 0.86;
     }
+    if (rig.trunkMesh && rig.baseTrunkY !== undefined && rig.baseTrunkZ !== undefined) {
+      rig.trunkMesh.rotation.x = -0.05;
+      rig.trunkMesh.position.y = rig.baseTrunkY;
+      rig.trunkMesh.position.z = rig.baseTrunkZ;
+    }
+    if (rig.leftSidePanel && rig.baseLeftPanelX !== undefined) {
+      rig.leftSidePanel.position.x = rig.baseLeftPanelX;
+      rig.leftSidePanel.rotation.set(0, 0, 0);
+    }
+    if (rig.rightSidePanel && rig.baseRightPanelX !== undefined) {
+      rig.rightSidePanel.position.x = rig.baseRightPanelX;
+      rig.rightSidePanel.rotation.set(0, 0, 0);
+    }
     if (rig.frontWheelSteers.length >= 2) {
       rig.frontWheelSteers[0].rotation.z = 0;
       rig.frontWheelSteers[1].rotation.z = 0;
     }
-    if (rig.glassMat) {
-      rig.glassMat.color.setHex(0x0f172a);
-      rig.glassMat.opacity = 0.68;
-    }
-    if (rig.fireGlowMesh) rig.fireGlowMesh.visible = false;
+    this.applyVehicleDamageVisuals(v);
   }
 
   private wreckVehicle(v: VehicleEntity): void {
@@ -4664,7 +5782,7 @@ export class GameEngine {
       this.takeDamage(28);
       this.showToast('Машина взорвалась! Вы успели выпрыгнуть!');
     }
-    if (Math.hypot(v.x - this.px, v.z - this.pz) < 40) {
+    if ((v.damagedByPlayer || v === this.lastPlayerVehicle) && Math.hypot(v.x - this.px, v.z - this.pz) < 40) {
       this.addCrimeHeat(85, false);
     }
   }
@@ -4714,6 +5832,111 @@ export class GameEngine {
       }
     }
     return null;
+  }
+
+  private isInsideRoadTravelLane(x: number, z: number, margin = 0): RoadSegment | null {
+    for (const seg of ROAD_SEGMENTS) {
+      const halfLane = seg.width * 0.5 + margin;
+      if (seg.axis === 'x') {
+        if (Math.abs(z - seg.coord) < halfLane && x >= seg.start - 2 && x <= seg.end + 2) return seg;
+      } else {
+        if (Math.abs(x - seg.coord) < halfLane && z >= seg.start - 2 && z <= seg.end + 2) return seg;
+      }
+    }
+    return null;
+  }
+
+  private ensureOffRoadSpot(
+    x: number,
+    z: number,
+    yaw: number,
+    spec: VehicleSpec
+  ): { x: number; z: number } {
+    let cx = x;
+    let cz = z;
+    for (let iter = 0; iter < 3; iter++) {
+      const seg = this.isInsideRoadTravelLane(cx, cz, 0.9);
+      if (!seg) break;
+      const offsetDist = seg.width * 0.5 + 2.4;
+      const currentSide = seg.axis === 'x' ? (cz >= seg.coord ? 1 : -1) : cx >= seg.coord ? 1 : -1;
+      const candidates = [currentSide, -currentSide];
+      let moved = false;
+      for (const s of candidates) {
+        const tx = seg.axis === 'x' ? cx : seg.coord + s * offsetDist;
+        const tz = seg.axis === 'x' ? seg.coord + s * offsetDist : cz;
+        if (this.world.isDeepWater(tx, tz)) continue;
+        const col = this.resolveVehicleColliders(tx, tz, yaw, spec, this.world.groundHeightAt(tx, tz, 0));
+        if (!col.hit && !this.isInsideRoadTravelLane(tx, tz, 0.2)) {
+          cx = tx;
+          cz = tz;
+          moved = true;
+          break;
+        }
+      }
+      if (!moved) {
+        if (seg.axis === 'x') cz = seg.coord + currentSide * offsetDist;
+        else cx = seg.coord + currentSide * offsetDist;
+      }
+    }
+    return { x: cx, z: cz };
+  }
+
+  /**
+   * Evaluates a forward corridor shifted laterally by `latShift` (positive along right-hand normal `selfRx,selfRz`)
+   * and returns true if no vehicles, walls, or water block the bypass path.
+   */
+  private isBypassCorridorClear(
+    v: VehicleEntity,
+    selfFx: number,
+    selfFz: number,
+    selfRx: number,
+    selfRz: number,
+    latShift: number,
+    corridorLen: number
+  ): boolean {
+    const spec = VEHICLE_SPECS[v.kind];
+    const halfW = spec.width * 0.5 + 0.55;
+    const baseCx = v.x + selfRx * latShift;
+    const baseCz = v.z + selfRz * latShift;
+
+    // 1. Keep away from water and solid buildings/poles along the shifted corridor
+    for (const d of [3.5, 9.0, 15.0, corridorLen]) {
+      const px = baseCx + selfFx * d;
+      const pz = baseCz + selfFz * d;
+      if (this.world.isDeepWater(px, pz)) return false;
+      const wallHit = this.resolveCircleColliders(px, pz, halfW * 0.72, true, v.y);
+      if (wallHit.hit) return false;
+    }
+
+    // 2. Check all active vehicles for clearance (oriented bounding extent + oncoming closing safety)
+    for (const other of this.vehicles) {
+      if (other === v || !other.active) continue;
+      const relX = other.x - baseCx;
+      const relZ = other.z - baseCz;
+      if (Math.abs(relX) > corridorLen + 14 || Math.abs(relZ) > corridorLen + 14) continue;
+      const fwd = relX * selfFx + relZ * selfFz;
+      const lat = Math.abs(relX * selfRx + relZ * selfRz);
+      const oSpec = VEHICLE_SPECS[other.kind];
+      const oFx = Math.sin(other.yaw);
+      const oFz = Math.cos(other.yaw);
+      const oRx = -oFz;
+      const oRz = oFx;
+      const oExtFwd =
+        oSpec.length * 0.5 * Math.abs(oFx * selfFx + oFz * selfFz) +
+        oSpec.width * 0.5 * Math.abs(oRx * selfFx + oRz * selfFz);
+      const oExtLat =
+        oSpec.length * 0.5 * Math.abs(oFx * selfRx + oFz * selfRz) +
+        oSpec.width * 0.5 * Math.abs(oRx * selfRx + oRz * selfRz);
+
+      if (lat >= halfW + oExtLat + 0.35) continue;
+      const otherFwdSpd = other.vx * selfFx + other.vz * selfFz;
+      // If vehicle is oncoming (moving towards us), require a much larger longitudinal clearance window
+      const aheadLimit = otherFwdSpd < -2.5 ? corridorLen + 16 + oExtFwd : corridorLen + oExtFwd;
+      if (fwd > -(spec.length * 0.5 + oExtFwd + 1.2) && fwd < aheadLimit) {
+        return false;
+      }
+    }
+    return true;
   }
 
   // Pixel-exact right-hand lane centers derived DIRECTLY from textures.ts stripe coordinates (512px canvas)!
@@ -4802,10 +6025,11 @@ export class GameEngine {
       }
     }
     if (!foundClear) {
-      // Fall back cleanly far away along current segment
+      // Fall back cleanly along midpoint of current segment
       const laneOffset = this.getRightHandLaneOffset(seg, dir, laneIdx);
-      nx = horizontal ? seg.coord : seg.coord + laneOffset;
-      nz = horizontal ? seg.coord + laneOffset : seg.coord;
+      const midAlong = (seg.start + seg.end) * 0.5;
+      nx = horizontal ? midAlong : seg.coord + laneOffset;
+      nz = horizontal ? seg.coord + laneOffset : midAlong;
     }
 
     const ny = Math.max(0, this.world.groundHeightAt(nx, nz, 0));
@@ -4814,10 +6038,26 @@ export class GameEngine {
     v.x = nx;
     v.z = nz;
     v.y = ny;
+    v.vy = 0;
+    v.angularVel = 0;
+    v.steerAngle = 0;
+    v.pitchAngle = 0;
+    v.rollAngle = 0;
+    v.rollVel = 0;
+    v.pitchVel = 0;
+    v.isInverted = false;
+    v.airborne = false;
+    v.mudSink = 0;
+    v.suspOffset = 0;
+    v.suspVel = 0;
     v.trafficDir = { dx, dz };
     v.trafficLaneIdx = laneIdx;
     v.trafficStuckTimer = 0;
     v.trafficTurnCooldown = 1.5;
+    v.trafficBypassOffset = 0;
+    v.trafficBypassTimer = 0;
+    v.trafficReverseTimer = 0;
+    v.abandonedOnRoadTimer = 0;
     v.yaw = Math.atan2(dx, dz);
     const initSpeed = (seg.kind === 'highway' ? 16 : 10.5) * v.trafficCruiseScale;
     v.trafficSpeed = initSpeed;
@@ -4850,7 +6090,7 @@ export class GameEngine {
 
     const nx = horizontal ? clampedAlong : seg.coord + sidewalkOffset;
     const nz = horizontal ? seg.coord + sidewalkOffset : clampedAlong;
-    const col = this.resolveCircleColliders(nx, nz, 0.45, false);
+    const col = this.resolveCircleColliders(nx, nz, 0.45, false, this.world.groundHeightAt(nx, nz, 0));
     p.x = col.x;
     p.z = col.z;
     p.y = Math.max(0, this.world.groundHeightAt(p.x, p.z, 0));
@@ -4942,20 +6182,41 @@ export class GameEngine {
     const inDeepWater = this.world.isDeepWater(this.px, this.pz);
     this.isSwimming = inDeepWater;
     const aiming = !inDeepWater && this.isAimingActive();
-    const sprinting =
-      !aiming && (this.input.sprint || this.keys['ShiftLeft'] || this.keys['ShiftRight'] || mag > 0.88);
-    const speed =
-      mag > 0.08
-        ? inDeepWater
-          ? sprinting
-            ? 7.4
-            : 4.3
-          : aiming
-          ? 4.2
-          : sprinting
-          ? 10.6
-          : 5.8
-        : 0;
+    const maxStam = this.getMaxStamina();
+    const wantsSprint =
+      !aiming && (this.input.sprint || this.keys['ShiftLeft'] || this.keys['ShiftRight']);
+    const isMoving = mag > 0.08;
+    const sprinting = wantsSprint && isMoving && !this.staminaExhausted && this.stamina > 0.5;
+    this.isSprintingFoot = sprinting;
+
+    // Finite stamina system: regular walking recovers stamina; sprinting drains it (scaled by Gym stamina level!)
+    if (sprinting) {
+      const drainRate = inDeepWater ? 24 : 20;
+      const lvlDiscount = 1 - (this.playerStats.staminaLevel - 1) * 0.045;
+      this.stamina = Math.max(0, this.stamina - drainRate * lvlDiscount * dt);
+      if (this.stamina <= 0) {
+        this.staminaExhausted = true;
+        this.showToast('Вы выдохлись! Переход на шаг.');
+      }
+    } else {
+      const regenRate = isMoving ? (inDeepWater ? 7 : 12) : 22;
+      this.stamina = Math.min(maxStam, this.stamina + regenRate * dt);
+      if (this.staminaExhausted && this.stamina >= maxStam * 0.24) {
+        this.staminaExhausted = false;
+      }
+    }
+
+    const speed = isMoving
+      ? inDeepWater
+        ? sprinting
+          ? 7.6
+          : 4.1
+        : aiming
+        ? 3.8
+        : sprinting
+        ? 10.6
+        : 4.9 // Distinct comfortable regular walk speed!
+      : 0;
     this.playerSpeedFoot = speed;
 
     if (aiming) {
@@ -4995,14 +6256,49 @@ export class GameEngine {
       this.pz = res.z;
     }
 
+    const maxOxy = this.getMaxOxygen();
     if (inDeepWater) {
       const waterY = this.world.getWaterSurfaceY(this.px, this.pz, this.elapsed);
-      const targetFloatY = waterY - 0.85;
-      this.py = THREE.MathUtils.damp(this.py, targetFloatY, 8.5, dt);
+      const surfaceY = waterY - 0.85;
+      const wantDive = this.input.dive || this.keys['KeyC'] || this.keys['ControlLeft'];
+      const wantSurface = this.input.jump || this.keys['Space'];
+      if (wantDive) {
+        this.py = Math.max(-6.8, this.py - (sprinting ? 4.2 : 3.0) * dt);
+      } else if (wantSurface) {
+        this.py = Math.min(surfaceY, this.py + 4.4 * dt);
+      } else if (this.py < surfaceY - 0.35) {
+        // Gentle buoyancy keeps diver submerged unless pressing Space to surface
+        this.py = Math.min(surfaceY, this.py + 0.12 * dt);
+      } else {
+        this.py = THREE.MathUtils.damp(this.py, surfaceY, 8.5, dt);
+      }
+      this.isUnderwater = this.py < waterY - 1.5;
+
+      if (this.isUnderwater) {
+        const drainOxy = 10.5 * (sprinting ? 1.35 : 1.0);
+        this.oxygen = Math.max(0, this.oxygen - drainOxy * dt);
+        // Lung capacity automatically trains and levels up while diving underwater!
+        this.gainPlayerStatXp('oxygen', 4.5 * dt);
+        if (this.oxygen <= 0) {
+          this.drownTickTimer -= dt;
+          if (this.drownTickTimer <= 0) {
+            this.drownTickTimer = 0.85;
+            this.takeDamage(8, true);
+            this.showToast('Кончился кислород! Всплывайте [Прыжок]!');
+          }
+        }
+        if (Math.random() < 0.24) {
+          this.spawnSmokePuff(this.px, this.py + 1.35, this.pz, 0xbae6fd, 0.16, 0.45);
+        }
+      } else {
+        this.oxygen = Math.min(maxOxy, this.oxygen + 36 * dt);
+        this.drownTickTimer = 0.4;
+      }
+
       this.pvy = 0;
       this.pGrounded = false;
       this.wasGrounded = false;
-      if (speed > 0.8) {
+      if (speed > 0.8 && !this.isUnderwater) {
         this.footstepTimer -= dt;
         if (this.footstepTimer <= 0) {
           this.audio.playFootstep(sprinting, true);
@@ -5011,7 +6307,7 @@ export class GameEngine {
       } else {
         this.footstepTimer = Math.min(this.footstepTimer, 0.08);
       }
-      if (speed > 1.2 && Math.random() < 0.28) {
+      if (!this.isUnderwater && speed > 1.2 && Math.random() < 0.28) {
         this.spawnSmokePuff(
           this.px - this.playerMoveDirX * 0.6,
           waterY + 0.08,
@@ -5022,6 +6318,9 @@ export class GameEngine {
         );
       }
     } else {
+      this.isUnderwater = false;
+      this.oxygen = Math.min(maxOxy, this.oxygen + 50 * dt);
+      this.drownTickTimer = 0.4;
       const wantJump = this.input.jump || this.keys['Space'];
       if (wantJump && this.pGrounded) {
         if (this.isDancing) this.stopDance();
@@ -5133,6 +6432,120 @@ export class GameEngine {
       this.input.horn = false;
     }
 
+    // Dedicated Rideable Skateboard Physics (snappy carving, ollie jumps, ramp launches & visible rider!)
+    if (isSkateboardKind(v.kind)) {
+      this.isSwimming = false;
+      const fwdX = Math.sin(v.yaw);
+      const fwdZ = Math.cos(v.yaw);
+      let vFwd = v.vx * fwdX + v.vz * fwdZ;
+      const maxSpd = spec.maxSpeed;
+      const groundAt = this.world.groundHeightAt(v.x, v.z, v.y);
+      const onGround = v.y <= groundAt + 0.14 && v.vy <= 0.8;
+
+      if (onGround) {
+        if (throttle > 0.05) {
+          vFwd += spec.accel * throttle * dt;
+        } else if (brake > 0.05) {
+          vFwd = vFwd > 0.6 ? vFwd - 14.0 * brake * dt : vFwd - 5.0 * brake * dt;
+        } else {
+          // Smooth urethane wheel coasting drag
+          vFwd *= Math.exp(-0.55 * dt);
+        }
+        vFwd = THREE.MathUtils.clamp(vFwd, -5.5, maxSpd);
+        const turnRate = spec.turnSpeed * (0.45 + 0.55 * Math.min(1, Math.abs(vFwd) / 5.5));
+        v.yaw -= steer * turnRate * dt;
+      } else {
+        // Gentle mid-air spin carving while doing an ollie or ramp launch
+        v.yaw -= steer * 2.2 * dt;
+      }
+
+      // Ollie / Jump!
+      if ((this.input.jump || this.keys['Space']) && onGround) {
+        v.vy = 7.4 + Math.min(2.2, Math.abs(vFwd) * 0.1);
+        this.input.jump = false;
+        this.audio.playFootstep(true, false);
+      }
+
+      const nfx = Math.sin(v.yaw);
+      const nfz = Math.cos(v.yaw);
+      v.vx = nfx * vFwd;
+      v.vz = nfz * vFwd;
+
+      const candX = THREE.MathUtils.clamp(v.x + v.vx * dt, -1040, 1880);
+      const candZ = THREE.MathUtils.clamp(v.z + v.vz * dt, -980, 980);
+      const col = this.resolveCircleColliders(candX, candZ, 0.36, true, v.y);
+      v.x = col.x;
+      v.z = col.z;
+      if (col.hit) {
+        v.vx *= 0.25;
+        v.vz *= 0.25;
+      }
+
+      const nextGround = this.world.groundHeightAt(v.x, v.z, v.y);
+      // Natural launch off Skate Park & beach ramps when riding fast!
+      const rampProg = this.world.getStuntRampProgress(v.x, v.z);
+      if (rampProg !== null && rampProg > 0.84 && vFwd > 6.5 && v.vy < 4.5) {
+        v.vy = Math.min(10.5, 4.6 + vFwd * 0.34);
+      }
+
+      if (v.y > nextGround + 0.04 || v.vy > 0) {
+        v.vy -= 19.5 * dt;
+        v.y += v.vy * dt;
+        if (v.y <= nextGround) {
+          v.y = nextGround;
+          v.vy = 0;
+        }
+      } else {
+        v.y = nextGround;
+        v.vy = 0;
+      }
+
+      // Drop into swimming automatically if riding into deep water
+      if (this.world.isDeepWater(v.x, v.z) && v.y < 0.2) {
+        this.currentVehicle = null;
+        this.protagonist.root.visible = true;
+        this.showToast('Скейт остался на берегу!');
+        v.x -= nfx * 2.5;
+        v.z -= nfz * 2.5;
+        v.vx = 0;
+        v.vz = 0;
+        v.rig.root.position.set(v.x, this.world.groundHeightAt(v.x, v.z, 0), v.z);
+        return;
+      }
+
+      const frontY = this.world.groundHeightAt(v.x + nfx * 0.38, v.z + nfz * 0.38, v.y);
+      const rearY = this.world.groundHeightAt(v.x - nfx * 0.38, v.z - nfz * 0.38, v.y);
+      const slopePitch = v.y <= nextGround + 0.14 ? Math.atan2(rearY - frontY, 0.76) : -THREE.MathUtils.clamp(v.vy * 0.06, -0.45, 0.45);
+      v.pitchAngle = THREE.MathUtils.damp(v.pitchAngle, slopePitch, 12, dt);
+      v.rollAngle = THREE.MathUtils.damp(v.rollAngle, steer * Math.min(1, Math.abs(vFwd) / 8) * 0.26, 10, dt);
+
+      v.rig.root.position.set(v.x, v.y, v.z);
+      v.rig.root.rotation.order = 'YXZ';
+      v.rig.root.rotation.set(v.pitchAngle, v.yaw, v.rollAngle);
+      for (const w of v.rig.wheels) w.rotation.x += (vFwd / 0.052) * dt;
+
+      // Visible player rider standing sideways on the skateboard deck!
+      this.px = v.x;
+      this.py = v.y + 0.14;
+      this.pz = v.z;
+      this.pyaw = v.yaw;
+      this.protagonist.root.visible = true;
+      this.protagonist.root.position.set(v.x, v.y + 0.14, v.z);
+      this.protagonist.root.rotation.order = 'YXZ';
+      this.protagonist.root.rotation.set(v.pitchAngle * 0.5, v.yaw - Math.PI * 0.38, v.rollAngle * 0.85);
+      animateCharacter(this.protagonist, Math.abs(vFwd) * 0.04, false, 0, 'fist', this.elapsed);
+
+      if (!this.cameraDragging && Math.abs(vFwd) > 1.8) {
+        const targetCamYaw = v.yaw + Math.PI;
+        let diff = targetCamYaw - this.camYaw;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        this.camYaw += diff * Math.min(1, dt * 3.5);
+      }
+      this.headlightSpot.intensity = 0;
+      return;
+    }
+
     // Dedicated Realistic Watercraft Buoyancy & Wake Physics (speedboats, motorboats, jetskis)
     if (isBoatKind(v.kind)) {
       this.isSwimming = false;
@@ -5143,16 +6556,33 @@ export class GameEngine {
       let vForward = v.vx * fwdX + v.vz * fwdZ;
       let vLateral = v.vx * rightX + v.vz * rightZ;
 
+      if (v.maxFuel > 0) {
+        if (v.fuelLeaking && v.fuel > 0) {
+          v.fuel = Math.max(0, v.fuel - 2.2 * dt);
+        }
+        if (!v.wrecked && !v.engineStalled && (throttle > 0.05 || brake > 0.05)) {
+          v.fuel = Math.max(0, v.fuel - spec.fuelBurnPerSec * (0.25 + 0.9 * Math.max(throttle, brake * 0.4)) * dt);
+        }
+        if (v.fuel <= 0) {
+          v.fuel = 0;
+          if (!v.engineStalled) {
+            v.engineStalled = true;
+            this.showToast('Топливо в лодке закончилось!');
+          }
+          throttle = 0;
+        }
+      }
+
       const maxSpd = spec.maxSpeed;
       const spdFrac = Math.min(1.05, Math.abs(vForward) / Math.max(1, maxSpd));
       const waterDrag =
         ((vForward * Math.abs(vForward)) / Math.max(1, maxSpd * maxSpd)) * spec.accel * 0.72;
-      if (throttle > 0.05 && !v.wrecked) {
+      if (throttle > 0.05 && !v.wrecked && !v.engineStalled) {
         const boatTorque = 1.0 - 0.35 * spdFrac * spdFrac;
         vForward += (spec.accel * boatTorque - Math.max(0, waterDrag)) * throttle * dt;
       } else if (brake > 0.05) {
         if (vForward > 1.0) vForward -= (spec.accel * 1.3 + 2.2) * brake * dt;
-        else if (!v.wrecked) vForward -= Math.min(3.5, spec.accel * 0.6) * brake * dt;
+        else if (!v.wrecked && !v.engineStalled) vForward -= Math.min(3.5, spec.accel * 0.6) * brake * dt;
       } else {
         vForward *= Math.exp(-0.92 * dt);
       }
@@ -5249,12 +6679,91 @@ export class GameEngine {
     let vForward = v.vx * fwdX + v.vz * fwdZ;
     let vLateral = v.vx * rightX + v.vz * rightZ;
 
+    if (v.maxFuel > 0) {
+      if (v.fuelLeaking && v.fuel > 0) {
+        v.fuel = Math.max(0, v.fuel - 2.2 * dt);
+        v.fuelLeakTimer += dt;
+        if (v.fuelLeakTimer > 0.16) {
+          v.fuelLeakTimer = 0;
+          this.spawnSmokePuff(
+            v.x - fwdX * spec.length * 0.32 - rightX * spec.width * 0.25,
+            v.y + 0.18,
+            v.z - fwdZ * spec.length * 0.32 - rightZ * spec.width * 0.25,
+            0x78350f,
+            0.22,
+            0.35
+          );
+        }
+      }
+      if (!v.wrecked && !v.engineStalled && (throttle > 0.05 || brake > 0.05)) {
+        v.fuel = Math.max(
+          0,
+          v.fuel - spec.fuelBurnPerSec * (0.28 + 0.95 * Math.max(throttle, brake * 0.35)) * dt
+        );
+      }
+      if (v.fuel <= 0) {
+        v.fuel = 0;
+        if (!v.engineStalled) {
+          v.engineStalled = true;
+          this.showToast('Бензин закончился! Заедьте на АЗС или купите канистру!');
+        }
+        throttle = 0;
+      }
+    }
+
+    const flatFrontCount = (v.tires[0] ? 0 : 1) + (v.tires[1] ? 0 : 1);
+    const flatRearCount = (v.tires[2] ? 0 : 1) + (v.tires[3] ? 0 : 1);
+    const flatTotal = flatFrontCount + flatRearCount;
+    const tireSpeedMult =
+      flatTotal === 0 ? 1.0 : flatTotal === 1 ? 0.84 : flatTotal === 2 ? 0.65 : 0.45;
+
     const massKg = spec.mass;
     const weightInertia = THREE.MathUtils.clamp(Math.sqrt(1500 / massKg), 0.45, 1.08);
     const damagePerf = v.wrecked ? 0 : 0.65 + 0.35 * (v.hp / Math.max(1, v.maxHp));
 
-    const maxSpd = spec.maxSpeed * damagePerf;
-    const baseAccel = spec.accel * damagePerf;
+    const maxSpd = spec.maxSpeed * damagePerf * tireSpeedMult;
+    const baseAccel = spec.accel * damagePerf * (v.engineStalled ? 0 : flatTotal > 1 ? 0.72 : 1.0);
+
+    // Sample road/off-road/puddle/mud surface & check airborne status before physics integration
+    const preGroundY = this.world.groundHeightAt(v.x, v.z, v.y);
+    const prevY = v.y;
+    const surf = this.world.getSurfaceAt(v.x, v.z, this.roadWetness);
+    const prevSurface = v.surfaceType;
+    v.surfaceType = surf.surface;
+
+    const isOffroader =
+      v.kind === 'suv' || v.kind === 'army_truck' || v.kind === 'omon_van' || v.kind === 'army_tank';
+    const preAbsFwd = Math.abs(vForward);
+    const hydroplaning = surf.surface === 'puddle' && preAbsFwd > 13.0;
+    const mu =
+      surf.surface === 'dry'
+        ? 0.88
+        : surf.surface === 'wet'
+          ? 0.48
+          : surf.surface === 'dirt'
+            ? isOffroader
+              ? 0.74
+              : 0.6
+            : surf.surface === 'mud'
+              ? isOffroader
+                ? 0.52
+                : 0.34
+              : hydroplaning
+                ? 0.1
+                : 0.42;
+
+    // Tripped rollover impulse when skidding sideways out of a puddle onto high-friction ground
+    if (
+      !v.airborne &&
+      !v.isInverted &&
+      prevSurface === 'puddle' &&
+      surf.surface !== 'puddle' &&
+      Math.abs(vLateral) > 7.5
+    ) {
+      v.rollVel += Math.sign(vLateral) * Math.min(3.4, (Math.abs(vLateral) - 6.0) * 0.36);
+    }
+
+    const isAirborneNow = v.airborne && v.y > preGroundY + 0.16;
 
     // Smooth throttle pedal response (prevents jerky instant 0 -> 100% torque snap)
     this.playerThrottleSmooth = THREE.MathUtils.damp(
@@ -5264,12 +6773,12 @@ export class GameEngine {
       dt
     );
 
-    // Real-world 6-speed gearbox with downshift hysteresis (prevents gear-hunting) + ICE torque band + v^2 aero drag
+    // Real-world 6-speed gearbox with downshift hysteresis + ICE torque band + v^2 aero drag
     const speedFrac = Math.min(1.05, Math.max(0, vForward) / Math.max(1, maxSpd));
     const gearBounds = [0, 0.16, 0.34, 0.52, 0.70, 0.86, 1.05];
     if (this.playerGear < 6 && speedFrac >= gearBounds[this.playerGear] && throttle > 0.25 && vForward > 3.0) {
       this.playerGear += 1;
-      this.playerShiftTimer = 0.13; // realistic quick upshift torque cut
+      this.playerShiftTimer = 0.13;
     } else if (this.playerGear > 1 && speedFrac < gearBounds[this.playerGear - 1] - 0.04) {
       this.playerGear -= 1;
     }
@@ -5280,13 +6789,10 @@ export class GameEngine {
     const gMin = gearBounds[this.playerGear - 1];
     const gMax = gearBounds[this.playerGear];
     const rpmFrac = THREE.MathUtils.clamp((speedFrac - gMin) / Math.max(0.08, gMax - gMin), 0, 1);
-    // Power swells toward mid/upper RPM, eases just before redline
     const rpmTorque = 0.74 + 0.26 * Math.sin(rpmFrac * Math.PI * 0.85);
-    // Mechanical gear advantage falls as speed rises (0-100 quicker than 100-200)
     const gearPowerFade = 1.0 / (1.0 + 0.22 * speedFrac + 0.14 * speedFrac * speedFrac);
     const shiftMult = this.playerShiftTimer > 0 ? 0.22 : 1.0;
 
-    // Boxy SUVs/vans/trucks suffer higher v^2 aerodynamic drag than sleek sedans/sports cars
     const dragCoef =
       v.kind === 'sports'
         ? 0.24
@@ -5299,63 +6805,112 @@ export class GameEngine {
           : 0.28;
     const aeroDrag =
       ((vForward * Math.abs(vForward)) / Math.max(1, maxSpd * maxSpd)) * baseAccel * dragCoef;
-    const rollingResist = vForward > 0.15 ? 0.22 + 0.1 * speedFrac : 0;
+    const mudDragMult =
+      surf.surface === 'mud'
+        ? isOffroader
+          ? 2.1
+          : 5.2
+        : surf.surface === 'puddle'
+          ? 1.85
+          : surf.surface === 'dirt'
+            ? 1.45
+            : 1.0;
+    const rollingResist = (vForward > 0.15 ? 0.22 + 0.1 * speedFrac : 0) * mudDragMult;
 
     let accelInput = 0;
-    if (throttle > 0.05 && !v.wrecked) {
-      const tractive = baseAccel * rpmTorque * gearPowerFade * shiftMult * this.playerThrottleSmooth;
-      const netAccel = tractive - Math.max(0, aeroDrag) - rollingResist;
-      vForward += netAccel * dt;
-      accelInput = this.playerThrottleSmooth * shiftMult;
-    } else if (brake > 0.05) {
-      if (vForward > 0.8) {
-        // Real ABS road-tire braking (~8.4 to 11.0 m/s^2), decoupled from engine acceleration!
-        const brakeDecel = 8.4 + 2.4 * weightInertia;
-        vForward = Math.max(0, vForward - brakeDecel * brake * dt);
-        accelInput = -brake;
-      } else if (!v.wrecked) {
-        // Gentle realistic reverse gear acceleration
-        const revAccel = 3.4 * weightInertia;
-        vForward -= revAccel * brake * dt;
-        accelInput = -brake * 0.4;
+    if (v.isInverted) {
+      // Inverted roof-slide friction; holding Space recovers upright
+      vForward *= Math.exp(-1.75 * dt);
+      vLateral *= Math.exp(-1.75 * dt);
+      if (handbrake) {
+        this.flipHoldTimer += dt;
+        if (this.flipHoldTimer >= 0.42) {
+          this.flipHoldTimer = 0;
+          this.flipCurrentVehicle();
+        }
+      } else {
+        this.flipHoldTimer = 0;
       }
+    } else if (isAirborneNow) {
+      // Pure 3D ballistic projectile inertia while airborne (no mid-air throttle/brake acceleration)
+      vForward *= Math.exp(-0.06 * dt);
+      vLateral *= Math.exp(-0.06 * dt);
+      this.flipHoldTimer = 0;
     } else {
-      // Natural coasting: rolling resistance + engine braking + aero drag
-      const coastDecel = (0.42 + 0.22 * weightInertia) * (vForward >= 0 ? 1 : -1) + aeroDrag * 0.45;
-      if (Math.abs(vForward) <= Math.abs(coastDecel * dt)) vForward = 0;
-      else vForward -= coastDecel * dt;
-    }
+      this.flipHoldTimer = 0;
+      const driveTraction = THREE.MathUtils.clamp(0.32 + mu * 0.78, 0.28, 1.0);
+      const brakeGripScale = THREE.MathUtils.clamp(mu / 0.82, 0.22, 1.08);
+      if (throttle > 0.05 && !v.wrecked && !v.engineStalled) {
+        const tractive = baseAccel * rpmTorque * gearPowerFade * shiftMult * this.playerThrottleSmooth * driveTraction;
+        const netAccel = tractive - Math.max(0, aeroDrag) - rollingResist;
+        vForward += netAccel * dt;
+        accelInput = this.playerThrottleSmooth * shiftMult;
+      } else if (brake > 0.05) {
+        if (vForward > 0.8) {
+          const brakeDecel = (8.4 + 2.4 * weightInertia) * brakeGripScale;
+          vForward = Math.max(0, vForward - brakeDecel * brake * dt);
+          accelInput = -brake;
+        } else if (!v.wrecked && !v.engineStalled) {
+          const revAccel = 3.4 * weightInertia * driveTraction;
+          vForward -= revAccel * brake * dt;
+          accelInput = -brake * 0.4;
+        }
+      } else {
+        const coastDecel =
+          (0.42 + 0.22 * weightInertia) * mudDragMult * (vForward >= 0 ? 1 : -1) + aeroDrag * 0.45;
+        if (Math.abs(vForward) <= Math.abs(coastDecel * dt)) vForward = 0;
+        else vForward -= coastDecel * dt;
+      }
 
-    if (handbrake) {
-      vForward *= Math.exp(-2.6 * dt);
+      if (surf.surface === 'mud') {
+        vForward *= Math.exp(-(isOffroader ? 0.45 : 1.55) * dt);
+      }
+
+      if (handbrake) {
+        vForward *= Math.exp(-2.6 * brakeGripScale * dt);
+      }
     }
 
     vForward = THREE.MathUtils.clamp(vForward, -spec.maxSpeed * 0.25, maxSpd);
 
-    // Tire lateral grip (heavier trucks carry slightly more momentum in hard turns)
-    const lateralGrip = handbrake ? 1.55 : 6.4 + 1.6 * weightInertia;
+    // Tire lateral grip scaled by real road friction AND rear flat-tire blowouts (fishtailing/drift)
+    const latGripScale = THREE.MathUtils.clamp(mu / 0.85, 0.14, 1.05);
+    const rearTireGripMult = flatRearCount === 0 ? 1.0 : flatRearCount === 1 ? 0.56 : 0.3;
+    const lateralGrip =
+      isAirborneNow || v.isInverted
+        ? 0.15
+        : (handbrake ? 1.55 : 6.4 + 1.6 * weightInertia) * latGripScale * rearTireGripMult;
     vLateral *= Math.exp(-lateralGrip * dt);
 
-    // Steering physics & realistic cornering speed loss
     const absFwd = Math.abs(vForward);
     const speedFactor = absFwd > 0.08 ? THREE.MathUtils.clamp(absFwd / 3.4, 0.38, 1.0) : 0;
     const reverseSign = vForward >= -0.25 ? 1 : -1;
-    // Steering pull when front suspension/axle is heavily smashed
+    const flatFrontPull = (!v.tires[0] ? 0.17 : 0) + (!v.tires[1] ? -0.17 : 0);
     const damagePull =
-      v.frontDamage > 0.45 ? (v.frontDamage - 0.45) * 0.16 * (v.id % 2 === 0 ? 1 : -1) : 0;
-    const targetSteer = -steer * 0.54 + damagePull;
+      flatFrontPull + (v.frontDamage > 0.45 ? (v.frontDamage - 0.45) * 0.14 * (v.id % 2 === 0 ? 1 : -1) : 0);
+    const steerAuthority =
+      isAirborneNow || v.isInverted
+        ? 0
+        : hydroplaning
+          ? 0.22
+          : THREE.MathUtils.clamp(0.42 + 0.65 * mu, 0.32, 1.0) * (flatFrontCount > 0 ? 0.68 : 1.0);
+    const targetSteer = isAirborneNow || v.isInverted ? 0 : (-steer * 0.54 + damagePull) * steerAuthority;
     v.steerAngle = THREE.MathUtils.damp(v.steerAngle, targetSteer, 12 * Math.max(0.7, weightInertia), dt);
 
-    // Cornering drag: turning sharply slows the car down slightly due to tire scrubbing
-    if (absFwd > 2.2 && Math.abs(v.steerAngle) > 0.04) {
+    if (!isAirborneNow && !v.isInverted && absFwd > 2.2 && Math.abs(v.steerAngle) > 0.04) {
       const turnDrag = Math.abs(v.steerAngle) * Math.min(absFwd, 30) * 0.42 * dt;
       vForward -= Math.sign(vForward) * Math.min(absFwd - 1.5, turnDrag);
     }
 
-    const targetAngular =
-      v.steerAngle * spec.turnSpeed * speedFactor * reverseSign * (handbrake ? 1.38 : 1.0);
-    v.angularVel = THREE.MathUtils.damp(v.angularVel, targetAngular, 10 + 4 * weightInertia, dt);
-    v.yaw += v.angularVel * dt;
+    if (!isAirborneNow && !v.isInverted) {
+      const targetAngular =
+        v.steerAngle * spec.turnSpeed * speedFactor * reverseSign * (handbrake ? 1.38 : 1.0);
+      v.angularVel = THREE.MathUtils.damp(v.angularVel, targetAngular, 10 + 4 * weightInertia, dt);
+      v.yaw += v.angularVel * dt;
+    } else {
+      v.angularVel *= Math.exp(-1.5 * dt);
+      v.yaw += v.angularVel * dt * 0.35;
+    }
 
     // Reconstruct world velocity from updated heading + slip
     const newFwdX = Math.sin(v.yaw);
@@ -5372,15 +6927,27 @@ export class GameEngine {
     v.z = col.z;
     if (col.hit) {
       const wallImpactSpd = Math.hypot(v.vx, v.vz);
-      // True frontal alignment against collision normal (cos(38°) ≈ 0.788) — side scrapes & rear impacts NEVER eject!
       const fwdDot = -(newFwdX * col.normalX + newFwdZ * col.normalZ);
+      const rightDot = -(newRightX * col.normalX + newRightZ * col.normalZ);
       const frontalImpactSpd = -(v.vx * col.normalX + v.vz * col.normalZ);
       const isFrontalHit = fwdDot >= 0.788;
-      // Only damage the car on genuine impacts into the wall normal — gentle wall grazing deals zero damage!
       if (wallImpactSpd > 8.5 && frontalImpactSpd > 4.2) {
-        const wallDmg = (frontalImpactSpd - 4.0) * (1500 / massKg) * 1.1;
-        const side: 'front' | 'rear' | 'all' = fwdDot > 0.45 ? 'front' : fwdDot < -0.45 ? 'rear' : 'all';
+        const wallDmg = Math.pow((frontalImpactSpd - 3.5) / 6.5, 1.45) * 14 * (1500 / massKg);
+        const side: 'front' | 'rear' | 'left' | 'right' =
+          Math.abs(fwdDot) >= Math.abs(rightDot)
+            ? fwdDot >= 0
+              ? 'front'
+              : 'rear'
+            : rightDot >= 0
+              ? 'right'
+              : 'left';
+        v.damagedByPlayer = true;
         this.damageVehicle(v, wallDmg, side);
+        // High-speed angled wall hit imparts rollover kick
+        if (Math.abs(fwdDot) < 0.7 && frontalImpactSpd > 11.0) {
+          const latDot = newRightX * col.normalX + newRightZ * col.normalZ;
+          v.rollVel += Math.sign(latDot || 1) * Math.min(3.5, (frontalImpactSpd - 10) * 0.24);
+        }
         if (
           isFrontalHit &&
           vForward >= 21.0 &&
@@ -5392,7 +6959,10 @@ export class GameEngine {
           v.suspVel -= 3.6;
           return;
         }
-        // Slide cleanly along wall tangent while bouncing slightly off the normal
+        if (frontalImpactSpd > 11.5) {
+          const driverDmg = Math.round(THREE.MathUtils.clamp((frontalImpactSpd - 10.5) * 1.45, 3, 24));
+          this.takeDamage(driverDmg, false);
+        }
         const vn = v.vx * col.normalX + v.vz * col.normalZ;
         v.vx -= col.normalX * vn * 1.25;
         v.vz -= col.normalZ * vn * 1.25;
@@ -5401,7 +6971,6 @@ export class GameEngine {
         v.suspVel -= 2.2;
         this.audio.playCrash();
       } else {
-        // Gentle touch or side scrape: slide smoothly along wall with zero phantom damage
         const vn = v.vx * col.normalX + v.vz * col.normalZ;
         if (vn < 0) {
           v.vx -= col.normalX * vn * 1.05;
@@ -5459,34 +7028,118 @@ export class GameEngine {
       }
     }
 
-    // True stunt ramp launch ONLY (never falsely launch on flat bridges or piers!)
-    const groundY = this.world.groundHeightAt(v.x, v.z);
-    const rampProgress = this.world.getStuntRampProgress(v.x, v.z);
-    if (rampProgress !== null && rampProgress >= 0.72 && v.y <= groundY + 0.08 && absFwd > 9) {
-      v.vy = Math.max(v.vy, absFwd * 0.28);
+    // Cars sink in deep water!
+    const carInWater = this.world.isDeepWater(v.x, v.z);
+    if (carInWater) {
+      const wy = this.world.getWaterSurfaceY(v.x, v.z, this.elapsed);
+      if (!v.sinking) {
+        v.sinking = true;
+        this.showToast('Машина тонет! Нажмите «Выйти»!');
+      }
+      v.sinkDepth = Math.min(6.6, (v.sinkDepth ?? 0) + 0.85 * dt);
+      v.vx *= Math.exp(-2.8 * dt);
+      v.vz *= Math.exp(-2.8 * dt);
+      v.y = wy - 0.35 - v.sinkDepth;
+      v.vy = 0;
+      v.hp = Math.max(0, v.hp - 12 * dt);
+      if (v.sinkDepth > 1.8 && !v.wrecked) {
+        v.wrecked = true;
+        v.hp = 0;
+        this.showToast('Двигатель затоплен! Выбирайтесь вплавь!');
+      }
+      if (Math.random() < 0.35) {
+        this.spawnSmokePuff(v.x, wy + 0.14, v.z, 0xe0f2fe, 0.42, 0.55);
+      }
+      v.pitchAngle = THREE.MathUtils.damp(v.pitchAngle, 0.24, 3.0, dt);
+      v.rig.root.position.set(v.x, v.y, v.z);
+      v.rig.root.rotation.order = 'YXZ';
+      v.rig.root.rotation.set(v.pitchAngle, v.yaw, Math.sin(this.elapsed * 2.5) * 0.08);
+      this.px = v.x;
+      this.py = v.y + 0.55;
+      this.pz = v.z;
+      this.pyaw = v.yaw;
+      return;
     }
+
+    // 3D Ballistic Trajectory + Stunt Ramp & Steep Hill Crest Launch + Axle Slope Sampling
+    const groundY = this.world.groundHeightAt(v.x, v.z, v.y);
+    const halfWb = spec.wheelBase * 0.5;
+    const halfTrack = spec.width * 0.46;
+    const frontY = this.world.groundHeightAt(v.x + newFwdX * halfWb, v.z + newFwdZ * halfWb, v.y);
+    const rearY = this.world.groundHeightAt(v.x - newFwdX * halfWb, v.z - newFwdZ * halfWb, v.y);
+    const leftY = this.world.groundHeightAt(v.x - newRightX * halfTrack, v.z - newRightZ * halfTrack, v.y);
+    const rightY = this.world.groundHeightAt(v.x + newRightX * halfTrack, v.z + newRightZ * halfTrack, v.y);
+    const roadSlopePitch = Math.atan2(rearY - frontY, spec.wheelBase);
+    const terrainRoll = Math.atan2(leftY - rightY, spec.width);
+    const axleMidY = Math.max(groundY, (frontY + rearY) * 0.5);
+
+    const rampProgress = this.world.getStuntRampProgress(v.x, v.z);
+    if (rampProgress !== null && rampProgress >= 0.72 && v.y <= axleMidY + 0.14 && absFwd > 9) {
+      v.vy = Math.max(v.vy, absFwd * 0.30);
+      v.pitchVel = -Math.min(1.4, absFwd * 0.032);
+      v.airborne = true;
+    } else if (!v.airborne && prevY > axleMidY + 0.18 && absFwd > 13) {
+      // Natural ballistic launch over steep hill crests!
+      const crestSlopeVy = Math.max(0, vForward * ((frontY - rearY) / Math.max(0.5, spec.wheelBase)));
+      v.vy = Math.max(v.vy, crestSlopeVy);
+      v.pitchVel = Math.max(-1.2, Math.min(1.2, -crestSlopeVy * 0.12));
+      v.airborne = true;
+    }
+
     const prevVy = v.vy;
     v.vy -= 21 * dt;
     v.y += v.vy * dt;
-    if (v.y <= groundY) {
-      if (prevVy < -4.5) {
-        v.suspVel += prevVy * 0.22;
+    if (v.y <= axleMidY) {
+      if (v.airborne && prevVy < -6.5) {
+        if (prevVy < -11.5) {
+          v.vy = -prevVy * 0.24;
+          v.suspVel += prevVy * 0.32;
+          const impactDmg = Math.min(34, (-prevVy - 10.5) * 2.2);
+          this.damageVehicle(v, impactDmg, 'all');
+          this.audio.playCrash();
+          this.camShakeTimer = 0.22;
+          this.camShakeMag = Math.min(0.38, -prevVy * 0.02);
+          this.spawnSmokePuff(v.x, axleMidY + 0.25, v.z, 0xf97316, 0.32, 0.28);
+          if (Math.abs(normalizeAngle(v.rollAngle)) > 1.25) {
+            v.isInverted = true;
+          }
+        } else {
+          v.suspVel += prevVy * 0.25;
+          v.vy = 0;
+        }
+      } else {
+        v.vy = 0;
       }
-      v.y = groundY;
-      v.vy = 0;
-    }
-
-    // Axle-sampled slope pitch so all 4 wheels stay glued to bridges, causeways & hills!
-    const halfWb = spec.wheelBase * 0.5;
-    const frontY = this.world.groundHeightAt(v.x + newFwdX * halfWb, v.z + newFwdZ * halfWb);
-    const rearY = this.world.groundHeightAt(v.x - newFwdX * halfWb, v.z - newFwdZ * halfWb);
-    const roadSlopePitch = Math.atan2(rearY - frontY, spec.wheelBase);
-    const axleMidY = Math.max(groundY, (frontY + rearY) * 0.5);
-    if (v.y <= axleMidY + 0.06 && v.vy <= 0) {
       v.y = axleMidY;
+      v.airborne = false;
+    } else {
+      v.airborne = v.y > axleMidY + 0.18;
     }
 
-    // Class-tuned Spring-Damper Chassis Suspension (independent bodyGroup roll/pitch over planted wheels!)
+    // Dynamic wheel mud sinkage & water/mud splashes
+    const mudSinkTarget =
+      v.airborne || v.isInverted
+        ? 0
+        : surf.surface === 'mud'
+          ? isOffroader
+            ? 0.1
+            : 0.21
+          : surf.surface === 'puddle'
+            ? Math.min(0.06, surf.puddleDepth * 0.4)
+            : 0;
+    v.mudSink = THREE.MathUtils.damp(v.mudSink, mudSinkTarget, 7.5, dt);
+
+    if (!v.airborne && !v.isInverted) {
+      if ((hydroplaning || (surf.surface === 'puddle' && absFwd > 7.5)) && Math.random() < 0.65) {
+        this.spawnSmokePuff(v.x - newFwdX * 1.35 + newRightX * 0.75, v.y + 0.12, v.z - newFwdZ * 1.35 + newRightZ * 0.75, 0xe0f2fe, 0.34, 0.36);
+        this.spawnSmokePuff(v.x - newFwdX * 1.35 - newRightX * 0.75, v.y + 0.12, v.z - newFwdZ * 1.35 - newRightZ * 0.75, 0xf0f9ff, 0.34, 0.36);
+      } else if (surf.surface === 'mud' && absFwd > 2.4 && Math.random() < 0.55) {
+        this.spawnSmokePuff(v.x - newFwdX * 1.55 + newRightX * 0.72, v.y + 0.14, v.z - newFwdZ * 1.55 + newRightZ * 0.72, 0x5c3a21, 0.32, 0.4);
+        this.spawnSmokePuff(v.x - newFwdX * 1.55 - newRightX * 0.72, v.y + 0.14, v.z - newFwdZ * 1.55 - newRightZ * 0.72, 0x451a03, 0.32, 0.4);
+      }
+    }
+
+    // Class-tuned Spring-Damper Chassis Suspension + SSF Rollover Physics
     const rollWeight = THREE.MathUtils.clamp(massKg / 1500, 0.8, 2.05);
     v.suspVel += (-v.suspOffset * spec.suspStiffness - v.suspVel * spec.suspDamping) * dt;
     v.suspOffset = THREE.MathUtils.clamp(v.suspOffset + v.suspVel * dt, -0.24, 0.2);
@@ -5499,18 +7152,94 @@ export class GameEngine {
       -0.14,
       0.14
     );
-    v.pitchAngle = THREE.MathUtils.damp(v.pitchAngle, targetPitch, 11, dt);
-    v.rollAngle = THREE.MathUtils.damp(v.rollAngle, targetRoll, 9.5, dt);
+
+    const cgHeight =
+      v.kind === 'bus'
+        ? 1.25
+        : isOffroader || v.kind === 'ambulance'
+          ? 0.92
+          : v.kind === 'sports'
+            ? 0.48
+            : 0.62;
+    const ssf = spec.width / (2 * cgHeight);
+    const latAccelG = (vForward * v.angularVel) / 9.81;
+    const effectiveLatG =
+      Math.abs(latAccelG) * 0.42 + Math.abs(vLateral) * 0.045 + Math.abs(Math.sin(terrainRoll)) * 1.15;
+    const rollThreshold = ssf * (surf.surface === 'dry' ? 0.96 : 1.15);
+
+    if (v.airborne) {
+      v.rollAngle += v.rollVel * dt;
+      v.pitchAngle += v.pitchVel * dt;
+      v.rollVel *= Math.exp(-0.35 * dt);
+      v.pitchVel *= Math.exp(-0.35 * dt);
+    } else if (v.isInverted || Math.abs(normalizeAngle(v.rollAngle)) > 1.32) {
+      if (!v.isInverted) {
+        v.isInverted = true;
+        this.showToast('Машина перевернулась! Нажмите X или «Перевернуть»');
+      }
+      const normRoll = normalizeAngle(v.rollAngle);
+      const targetInv = normRoll >= 0 ? Math.PI : -Math.PI;
+      v.rollAngle = THREE.MathUtils.damp(normRoll, targetInv, 5.5, dt);
+      v.rollVel *= Math.exp(-6.0 * dt);
+      v.pitchAngle = THREE.MathUtils.damp(v.pitchAngle, -roadSlopePitch, 7.0, dt);
+      if (carSpeed > 2.4) {
+        this.damageVehicle(v, carSpeed * 0.55 * dt, 'all');
+        if (Math.random() < 0.45) {
+          this.spawnSmokePuff(v.x, v.y + 0.55, v.z, 0xf97316, 0.24, 0.22);
+        }
+      }
+    } else if (effectiveLatG > rollThreshold || Math.abs(v.rollAngle) > 0.34 || Math.abs(v.rollVel) > 1.2) {
+      const tipDir = Math.sign(v.angularVel || vLateral || terrainRoll || v.rollAngle || 1);
+      const excessG = Math.max(0, effectiveLatG - rollThreshold * 0.72);
+      const rollTorque = tipDir * excessG * 5.8 + Math.sin(terrainRoll) * 3.5;
+      const restoreTorque = -Math.sin(v.rollAngle) * ssf * 6.8;
+      v.rollVel += (rollTorque + restoreTorque) * dt;
+      v.rollVel *= Math.exp(-1.6 * dt);
+      v.rollAngle += v.rollVel * dt;
+      if (Math.abs(normalizeAngle(v.rollAngle)) > 1.42) {
+        v.isInverted = true;
+        this.showToast('Машина перевернулась! Нажмите X или «Перевернуть»');
+      }
+      v.pitchAngle = THREE.MathUtils.damp(v.pitchAngle, targetPitch, 11, dt);
+    } else {
+      v.rollVel = 0;
+      v.pitchVel = 0;
+      v.pitchAngle = THREE.MathUtils.damp(v.pitchAngle, targetPitch, 11, dt);
+      v.rollAngle = THREE.MathUtils.damp(v.rollAngle, targetRoll + terrainRoll * 0.55, 9.5, dt);
+    }
 
     // Dynamic brake lights glow bright red whenever braking or handbraking!
     const hpFrac = v.hp / Math.max(1, v.maxHp);
     if (!v.wrecked && v.rearDamage <= 0.62) {
-      v.rig.taillightMat.emissiveIntensity =
+      const brakeVal =
         (brake > 0.1 && vForward > 0.8) || handbrake ? 2.5 : this.settings.timeOfDay === 'night' ? 1.1 : 0.6;
+      const tlL = v.rig.taillightLeftMat ?? v.rig.taillightMat;
+      const tlR = v.rig.taillightRightMat ?? v.rig.taillightMat;
+      if (v.leftDamage <= 0.65) tlL.emissiveIntensity = brakeVal;
+      if (v.rightDamage <= 0.65) tlR.emissiveIntensity = brakeVal;
+    }
+
+    // Flat tire rim sparks + wobble when driving fast on punctured tires!
+    if (flatTotal > 0 && absFwd > 6.5 && !v.airborne) {
+      const halfT = spec.width * 0.46;
+      const halfW = spec.wheelBase * 0.5;
+      const wOff: [number, number][] = [
+        [-halfT, halfW],
+        [halfT, halfW],
+        [-halfT, -halfW],
+        [halfT, -halfW],
+      ];
+      for (let wi = 0; wi < 4; wi++) {
+        if (!v.tires[wi] && Math.random() < 0.25) {
+          const sx = v.x + newFwdX * wOff[wi][1] + newRightX * wOff[wi][0];
+          const sz = v.z + newFwdZ * wOff[wi][1] + newRightZ * wOff[wi][0];
+          this.spawnSmokePuff(sx, v.y + 0.16, sz, 0xfb923c, 0.22, 0.2);
+        }
+      }
     }
 
     // Drift tire smoke & Engine Damage Smoke
-    if ((Math.abs(vLateral) > 4.2 || (handbrake && absFwd > 5.5)) && Math.random() < 0.42) {
+    if (!v.airborne && !v.isInverted && (Math.abs(vLateral) > 4.2 || (handbrake && absFwd > 5.5)) && Math.random() < 0.42) {
       this.spawnSmokePuff(v.x - newFwdX * 1.65, v.y, v.z - newFwdZ * 1.65);
     }
     if (hpFrac < 0.55) {
@@ -5533,23 +7262,26 @@ export class GameEngine {
       }
     }
 
-    v.rig.root.position.set(v.x, v.y, v.z);
+    const roofLift = v.isInverted ? Math.abs(Math.sin(v.rollAngle * 0.5)) * 0.72 : 0;
+    const fullBodyRoll = v.airborne || v.isInverted || Math.abs(v.rollAngle) > 0.24;
+    v.rig.root.position.set(v.x, v.y - v.mudSink + roofLift, v.z);
     v.rig.root.rotation.order = 'YXZ';
     v.rig.root.rotation.y = v.yaw;
     v.rig.root.rotation.x = v.pitchAngle;
-    v.rig.root.rotation.z = v.rig.bodyGroup ? 0 : v.rollAngle;
+    v.rig.root.rotation.z = fullBodyRoll ? v.rollAngle : v.rig.bodyGroup ? 0 : v.rollAngle;
 
     if (v.rig.bodyGroup) {
       v.rig.bodyGroup.position.y = v.suspOffset;
       v.rig.bodyGroup.rotation.x = THREE.MathUtils.damp(v.rig.bodyGroup.rotation.x, dynamicDivePitch, 10, dt);
-      v.rig.bodyGroup.rotation.z = v.rollAngle;
+      v.rig.bodyGroup.rotation.z = fullBodyRoll ? 0 : v.rollAngle;
     }
 
     v.rig.frontWheelSteers.forEach((w) => {
       w.rotation.y = v.steerAngle * 0.72;
     });
-    v.rig.wheels.forEach((w) => {
+    v.rig.wheels.forEach((w, idx) => {
       w.rotation.x += (vForward / 0.36) * dt;
+      w.rotation.z = !v.tires[idx] ? Math.sin(this.elapsed * 22 + idx) * 0.08 : 0;
     });
 
     this.px = v.x;
@@ -5577,24 +7309,26 @@ export class GameEngine {
 
     for (const ped of this.peds) {
       if (!ped.active || ped.traumaState === 'dead' || ped.knockbackTimer > 0.25) continue;
-      if (Math.hypot(ped.x - v.x, ped.z - v.z) < 2.0 && absFwd > 2.8) {
-        const pdx = ped.x - v.x;
-        const pdz = ped.z - v.z;
+      if (absFwd <= 4.2) continue;
+      const pdx = ped.x - v.x;
+      const pdz = ped.z - v.z;
+      const locFwd = pdx * newFwdX + pdz * newFwdZ;
+      const locSide = pdx * newRightX + pdz * newRightZ;
+      if (Math.abs(locFwd) < spec.length * 0.52 + 0.25 && Math.abs(locSide) < spec.width * 0.5 + 0.25) {
         const plen = Math.max(0.1, Math.hypot(pdx, pdz));
         const launch = Math.max(5.2, absFwd * 0.65);
         const ivx = newFwdX * launch * 0.72 + (pdx / plen) * launch * 0.42;
         const ivz = newFwdZ * launch * 0.72 + (pdz / plen) * launch * 0.42;
         const lift = 1.8 + Math.min(4.8, absFwd * 0.22);
-        // WHO / NHTSA S-shaped pedestrian injury curve by real impact speed (km/h)!
         const kmh = absFwd * 3.6;
         const highFrontMult =
           v.kind === 'suv' || v.kind === 'omon_van' || v.kind === 'army_truck' || v.kind === 'ambulance' ? 1.18 : 1.0;
         let carHitDmg: number;
         if (kmh < 20) carHitDmg = 8 + kmh * 0.45;
-        else if (kmh < 35) carHitDmg = 17 + (kmh - 20) * 1.3; // ~30 km/h -> ~30 dmg (~90%+ survival)
-        else if (kmh < 55) carHitDmg = 36.5 + (kmh - 35) * 1.9; // ~50 km/h -> ~65 dmg (severe trauma)
-        else carHitDmg = 74.5 + (kmh - 55) * 2.6; // >=70 km/h -> ~115-160 dmg (critical/fatal!)
-        this.hitPedestrian(ped, Math.round(carHitDmg * highFrontMult), ivx, ivz, lift);
+        else if (kmh < 35) carHitDmg = 17 + (kmh - 20) * 1.3;
+        else if (kmh < 55) carHitDmg = 36.5 + (kmh - 35) * 1.9;
+        else carHitDmg = 74.5 + (kmh - 55) * 2.6;
+        this.hitPedestrian(ped, Math.round(carHitDmg * highFrontMult), ivx, ivz, lift, true);
 
         v.vx *= pedImpactSlowdown;
         v.vz *= pedImpactSlowdown;
@@ -5700,7 +7434,7 @@ export class GameEngine {
       this.world.cityBounds.minZ + 18,
       this.world.cityBounds.maxZ - 18
     );
-    const res = this.resolveCircleColliders(sx, sz, 1.8, true);
+    const res = this.resolveCircleColliders(sx, sz, 1.8, true, this.world.groundHeightAt(sx, sz, 0));
     v.x = res.x;
     v.z = res.z;
     v.yaw = Math.atan2(this.px - v.x, this.pz - v.z);
@@ -5973,7 +7707,8 @@ export class GameEngine {
               v.x + Math.sin(desiredYaw) * probeDist,
               v.z + Math.cos(desiredYaw) * probeDist,
               probeRadius,
-              true
+              true,
+              v.y
             ).hit;
             if (fwdHit) {
               const leftYaw = desiredYaw - 0.65;
@@ -5982,13 +7717,15 @@ export class GameEngine {
                 v.x + Math.sin(leftYaw) * probeDist,
                 v.z + Math.cos(leftYaw) * probeDist,
                 probeRadius,
-                true
+                true,
+                v.y
               ).hit;
               const rightBlocked = this.resolveCircleColliders(
                 v.x + Math.sin(rightYaw) * probeDist,
                 v.z + Math.cos(rightYaw) * probeDist,
                 probeRadius,
-                true
+                true,
+                v.y
               ).hit;
               if (!leftBlocked) desiredYaw = leftYaw;
               else if (!rightBlocked) desiredYaw = rightYaw;
@@ -6035,7 +7772,7 @@ export class GameEngine {
               unit.vy -= 22 * dt;
               const kx = unit.x + unit.vx * dt;
               const kz = unit.z + unit.vz * dt;
-              const kcol = this.resolveCircleColliders(kx, kz, 0.42, false);
+              const kcol = this.resolveCircleColliders(kx, kz, 0.42, false, unit.y);
               unit.x = kcol.x;
               unit.z = kcol.z;
               unit.y += unit.vy * dt;
@@ -6135,7 +7872,7 @@ export class GameEngine {
               const spd = unit.aiState === 'strafe_fire' ? runSpeed * 0.58 : runSpeed;
               const ox = unit.x + (moveX / moveMag) * spd * dt;
               const oz = unit.z + (moveZ / moveMag) * spd * dt;
-              const ocol = this.resolveCircleColliders(ox, oz, 0.42, false);
+              const ocol = this.resolveCircleColliders(ox, oz, 0.42, false, unit.y);
               unit.x = ocol.x;
               unit.z = ocol.z;
               unit.yaw = Math.atan2(odx, odz);
@@ -6224,6 +7961,43 @@ export class GameEngine {
             0.38,
             0.65
           );
+        }
+      }
+
+      // Clean up abandoned empty / wrecked cars left blocking travel lanes once player is away
+      if (
+        !v.isTraffic &&
+        !v.isPolice &&
+        !v.hasDriver &&
+        v !== this.currentVehicle &&
+        v !== this.clientTaxi.vehicle &&
+        v.kind !== 'bus' &&
+        !isBoatKind(v.kind) &&
+        !isSkateboardKind(v.kind)
+      ) {
+        const idleSpd = Math.hypot(v.vx, v.vz);
+        const blockingSeg = idleSpd < 0.85 ? this.isInsideRoadTravelLane(v.x, v.z, -0.35) : null;
+        if (blockingSeg) {
+          v.abandonedOnRoadTimer = (v.abandonedOnRoadTimer ?? 0) + dt;
+          const distP = Math.hypot(v.x - this.px, v.z - this.pz);
+          if (distP > 48 && (v.wrecked || v.abandonedOnRoadTimer > 12)) {
+            if (v.id >= 20) {
+              v.isTraffic = true;
+              v.abandonedOnRoadTimer = 0;
+              this.streamTrafficVehicleNearPlayer(v);
+              continue;
+            } else {
+              const safePos = this.ensureOffRoadSpot(v.x, v.z, v.yaw, VEHICLE_SPECS[v.kind]);
+              v.x = safePos.x;
+              v.z = safePos.z;
+              v.vx = 0;
+              v.vz = 0;
+              v.abandonedOnRoadTimer = 0;
+              v.rig.root.position.set(v.x, v.y, v.z);
+            }
+          }
+        } else {
+          v.abandonedOnRoadTimer = 0;
         }
       }
 
@@ -6370,6 +8144,18 @@ export class GameEngine {
         const lookDist = Math.max(12.5, Math.max(v.trafficSpeed, curActualSpd) * 1.95 + 7.5);
         let obstacleBlocking = false;
         let blockedBySlowCarAhead = false;
+        let blockingObstacleGap = Infinity;
+        let blockingObstacleLat = 0;
+        let blockingObstacleWidth = 2.2;
+        if (v.trafficBypassTimer && v.trafficBypassTimer > 0) {
+          v.trafficBypassTimer = Math.max(0, v.trafficBypassTimer - dt);
+          if (v.trafficBypassTimer <= 0) {
+            v.trafficBypassOffset = 0;
+          }
+        }
+        if (v.trafficReverseTimer && v.trafficReverseTimer > 0) {
+          v.trafficReverseTimer = Math.max(0, v.trafficReverseTimer - dt);
+        }
 
         if (targetSpd > 0 && distPlayer < 160) {
           for (const other of this.vehicles) {
@@ -6381,7 +8167,8 @@ export class GameEngine {
             const fwd = relX * selfFx + relZ * selfFz;
             if (fwd <= 0) continue;
 
-            const lat = Math.abs(relX * selfRx + relZ * selfRz);
+            const signedLat = relX * selfRx + relZ * selfRz;
+            const lat = Math.abs(signedLat);
             const oSpec = VEHICLE_SPECS[other.kind];
             const oFx = Math.sin(other.yaw);
             const oFz = Math.cos(other.yaw);
@@ -6398,11 +8185,18 @@ export class GameEngine {
               const gap = fwd - selfHalfLen - oExtentFwd;
               const stopGap = 3.0;
               const otherFwdSpd = other.vx * selfFx + other.vz * selfFz;
+              const isSlowObstacle =
+                otherFwdSpd < Math.max(3.6, baseCruise * 0.45) || other.wrecked || !other.hasDriver;
+              if (isSlowObstacle && gap < blockingObstacleGap) {
+                blockingObstacleGap = gap;
+                blockingObstacleLat = signedLat;
+                blockingObstacleWidth = oExtentLat;
+                blockedBySlowCarAhead = true;
+              }
               if (gap <= stopGap) {
                 targetSpd = 0;
                 stoppedForSignalOrObstacle = true;
                 obstacleBlocking = true;
-                if (otherFwdSpd < 2.2) blockedBySlowCarAhead = true;
                 break;
               }
               const safeFrac = THREE.MathUtils.clamp((gap - stopGap) / Math.max(5.5, lookDist - stopGap), 0, 1);
@@ -6410,24 +8204,82 @@ export class GameEngine {
               if (limitSpd < targetSpd) {
                 targetSpd = limitSpd;
                 if (targetSpd < 0.7) stoppedForSignalOrObstacle = true;
-                if (gap < 13 && otherFwdSpd < 2.0) blockedBySlowCarAhead = true;
               }
             }
           }
 
-          // Smart Overtaking / Lane Change around stalled or parked vehicles on multi-lane roads
-          if (blockedBySlowCarAhead && !isRouteBus && activeSeg && activeSeg.kind !== 'dirt' && v.trafficTurnCooldown <= 0) {
-            const altLane = v.trafficLaneIdx === 0 ? 1 : 0;
-            const dirSignL = horizontal ? v.trafficDir.dx : v.trafficDir.dz;
-            const altCoord = activeSeg.coord + this.getRightHandLaneOffset(activeSeg, dirSignL, altLane);
-            const probeX = horizontal ? v.x + v.trafficDir.dx * 8 : altCoord;
-            const probeZ = horizontal ? altCoord : v.z + v.trafficDir.dz * 8;
-            const laneClear = !this.vehicles.some(
-              (o) => o !== v && o.active && Math.hypot(o.x - probeX, o.z - probeZ) < 11
+          // Smart Corridor-Based Obstacle Bypass (works for cars, police & route buses on ANY road!)
+          if (blockedBySlowCarAhead && blockingObstacleGap < 22) {
+            const needMinShift = Math.max(
+              selfSpec.width * 0.5 + blockingObstacleWidth + 1.05,
+              3.4
             );
-            if (laneClear) {
-              v.trafficLaneIdx = altLane;
-              v.trafficTurnCooldown = 1.6;
+            const curBypass = v.trafficBypassOffset ?? 0;
+            const bypassStillClear =
+              Math.abs(curBypass) > 0.6 &&
+              this.isBypassCorridorClear(v, selfFx, selfFz, selfRx, selfRz, curBypass, 19);
+
+            if (!bypassStillClear) {
+              const candidateShifts: number[] = [];
+              if (!isRouteBus && activeSeg && activeSeg.kind !== 'dirt') {
+                // First try switching to an open same-direction lane
+                const dirSignL = horizontal ? v.trafficDir.dx : v.trafficDir.dz;
+                const laneCount = activeSeg.kind === 'highway' ? 3 : 2;
+                const curCrossVal = horizontal ? v.z - activeSeg.coord : v.x - activeSeg.coord;
+                const axisRightSign = horizontal ? dirSignL : -dirSignL;
+                for (let li = 0; li < laneCount; li++) {
+                  if (li === v.trafficLaneIdx) continue;
+                  const altOffset = this.getRightHandLaneOffset(activeSeg, dirSignL, li);
+                  const shiftLat = (altOffset - curCrossVal) * axisRightSign;
+                  if (Math.abs(shiftLat) >= 2.2) {
+                    if (this.isBypassCorridorClear(v, selfFx, selfFz, selfRx, selfRz, shiftLat, 20)) {
+                      v.trafficLaneIdx = li;
+                      v.trafficBypassOffset = 0;
+                      v.trafficBypassTimer = 0;
+                      v.trafficTurnCooldown = Math.max(v.trafficTurnCooldown, 1.3);
+                      targetSpd = Math.max(targetSpd, Math.min(baseCruise * 0.85, 9.0));
+                      obstacleBlocking = false;
+                      stoppedForSignalOrObstacle = false;
+                      break;
+                    }
+                  }
+                }
+              }
+
+              // If lane switch didn't resolve it (2-lane street, angled wreck, bus, or both lanes blocked),
+              // compute lateral bypass left (preferred overtake) or right (shoulder dodge)
+              if (obstacleBlocking || targetSpd < baseCruise * 0.6) {
+                const awayLeft = -(needMinShift + Math.max(0, blockingObstacleLat));
+                const awayRight = needMinShift - Math.min(0, blockingObstacleLat);
+                candidateShifts.push(
+                  THREE.MathUtils.clamp(awayLeft, -8.2, -2.6),
+                  THREE.MathUtils.clamp(awayLeft - 2.0, -9.8, -4.0),
+                  THREE.MathUtils.clamp(awayRight, 2.6, 8.2),
+                  THREE.MathUtils.clamp(awayRight + 2.0, 4.0, 9.8)
+                );
+                for (const shift of candidateShifts) {
+                  if (this.isBypassCorridorClear(v, selfFx, selfFz, selfRx, selfRz, shift, 19)) {
+                    v.trafficBypassOffset = shift;
+                    v.trafficBypassTimer = isRouteBus ? 2.8 : 2.3;
+                    break;
+                  }
+                }
+              }
+            } else {
+              v.trafficBypassTimer = Math.max(v.trafficBypassTimer ?? 0, 1.4);
+            }
+
+            // If we have a valid bypass vector, keep moving/creeping around the obstacle instead of freezing!
+            if (Math.abs(v.trafficBypassOffset ?? 0) > 0.6) {
+              if (blockingObstacleGap <= 2.3 && curActualSpd < 1.8 && (v.trafficReverseTimer ?? 0) <= 0) {
+                v.trafficReverseTimer = 0.55;
+              }
+              const bypassSpd = Math.min(baseCruise * 0.68, 7.6);
+              if (targetSpd < bypassSpd && blockingObstacleGap > 2.3) {
+                targetSpd = bypassSpd;
+                obstacleBlocking = false;
+                stoppedForSignalOrObstacle = false;
+              }
             }
           }
 
@@ -6474,11 +8326,20 @@ export class GameEngine {
           }
         }
 
-        // World Wall/Prop Lookahead so vehicles never blindly ram buildings/pillars
-        if (!isRouteBus && curActualSpd > 1.8 && distPlayer < 120) {
-          const wallProbe = this.resolveCircleColliders(v.x + selfFx * 5.8, v.z + selfFz * 5.8, 0.9, true);
+        // World Wall/Prop Lookahead so vehicles steer around pillars/props instead of blindly ramming them
+        if (!isRouteBus && curActualSpd > 1.2 && distPlayer < 120) {
+          const wallProbe = this.resolveCircleColliders(v.x + selfFx * 6.2, v.z + selfFz * 6.2, 0.95, true, v.y);
           if (wallProbe.hit) {
-            targetSpd = Math.min(targetSpd, 2.2);
+            targetSpd = Math.min(targetSpd, 3.2);
+            if (Math.abs(v.trafficBypassOffset ?? 0) < 0.5) {
+              for (const shift of [-3.8, 3.8, -6.2, 6.2]) {
+                if (this.isBypassCorridorClear(v, selfFx, selfFz, selfRx, selfRz, shift, 14)) {
+                  v.trafficBypassOffset = shift;
+                  v.trafficBypassTimer = 1.8;
+                  break;
+                }
+              }
+            }
           }
         }
 
@@ -6487,8 +8348,9 @@ export class GameEngine {
           this.audio.playHorn();
         }
 
-        // Anti-Gridlock Self-Recovery
-        if (curActualSpd < 0.85 && !stoppedForSignalOrObstacle && !isRouteBus) {
+        // Anti-Gridlock Self-Recovery (don't trigger while actively bypassing or gently backing out!)
+        const activeBypass = Math.abs(v.trafficBypassOffset ?? 0) > 0.5 || (v.trafficReverseTimer ?? 0) > 0;
+        if (curActualSpd < 0.85 && !stoppedForSignalOrObstacle && !isRouteBus && !activeBypass) {
           v.trafficStuckTimer += dt;
           if (v.trafficStuckTimer > 3.2) {
             const escapeTurn = this.findTurnDirectionAt(v.x, v.z, horizontal);
@@ -6496,6 +8358,7 @@ export class GameEngine {
               v.trafficDir = { dx: escapeTurn.dx, dz: escapeTurn.dz };
               v.trafficTurnCooldown = 3.0;
               v.trafficStuckTimer = 0;
+              v.trafficBypassOffset = 0;
               activeSeg = escapeTurn.seg;
               horizontal = escapeTurn.dx !== 0;
             } else {
@@ -6517,33 +8380,46 @@ export class GameEngine {
           v.rig.taillightMat.emissiveIntensity = isBraking ? 2.4 : 0.55;
         }
 
+        const bypassShift = v.trafficBypassOffset ?? 0;
+        const reversingOut = (v.trafficReverseTimer ?? 0) > 0;
+
         if (isRouteBus) {
           const toX = busDestX - v.x;
           const toZ = busDestZ - v.z;
           const toLen = Math.max(0.01, Math.hypot(toX, toZ));
           const ux = toX / toLen;
           const uz = toZ / toLen;
+          const rUx = -uz;
+          const rUz = ux;
+          const latVel = THREE.MathUtils.clamp(bypassShift * 1.4, -3.4, 3.4);
+          const spdCmd = reversingOut ? -2.2 : v.trafficSpeed;
           const velDamp = braking ? 13.5 : 6.2;
-          v.vx = THREE.MathUtils.damp(v.vx, ux * v.trafficSpeed, velDamp, dt);
-          v.vz = THREE.MathUtils.damp(v.vz, uz * v.trafficSpeed, velDamp, dt);
+          const goalVx = ux * spdCmd + rUx * latVel * (Math.abs(bypassShift) > 0.4 ? 1 : 0);
+          const goalVz = uz * spdCmd + rUz * latVel * (Math.abs(bypassShift) > 0.4 ? 1 : 0);
+          v.vx = THREE.MathUtils.damp(v.vx, goalVx, velDamp, dt);
+          v.vz = THREE.MathUtils.damp(v.vz, goalVz, velDamp, dt);
           v.x += v.vx * dt;
           v.z += v.vz * dt;
-          const desiredYaw = Math.atan2(ux, uz);
+          const desiredYaw = Math.atan2(ux + rUx * THREE.MathUtils.clamp(latVel * 0.08, -0.25, 0.25), uz + rUz * THREE.MathUtils.clamp(latVel * 0.08, -0.25, 0.25));
           let yDiff = desiredYaw - v.yaw;
           while (yDiff > Math.PI) yDiff -= Math.PI * 2;
           while (yDiff < -Math.PI) yDiff += Math.PI * 2;
           v.yaw += yDiff * Math.min(1, dt * 6.0);
         } else {
-          // ACTIVE RIGHT-HAND LANE CENTERING
+          // ACTIVE RIGHT-HAND LANE CENTERING + SMOOTH OBSTACLE BYPASS STEERING
           const dirSign = horizontal ? v.trafficDir.dx : v.trafficDir.dz;
-          const laneOffset = activeSeg ? this.getRightHandLaneOffset(activeSeg, dirSign, v.trafficLaneIdx) : 0;
-          const targetCross = activeSeg ? activeSeg.coord + laneOffset : horizontal ? v.z : v.x;
+          const baseLaneOffset = activeSeg ? this.getRightHandLaneOffset(activeSeg, dirSign, v.trafficLaneIdx) : 0;
+          const axisRightSign = horizontal ? dirSign : -dirSign;
+          const bypassWorldOffset = bypassShift * axisRightSign;
+          const targetCross = activeSeg ? activeSeg.coord + baseLaneOffset + bypassWorldOffset : horizontal ? v.z : v.x;
           const crossErr = targetCross - (horizontal ? v.z : v.x);
-          const correctCrossVel = THREE.MathUtils.clamp(crossErr * 2.6, -4.8, 4.8);
+          const correctCrossVel = THREE.MathUtils.clamp(crossErr * 2.8, -5.2, 5.2);
 
-          const laneVx = horizontal ? v.trafficDir.dx * v.trafficSpeed : correctCrossVel * (v.trafficSpeed > 0.3 ? 1 : 0);
-          const laneVz = horizontal ? correctCrossVel * (v.trafficSpeed > 0.3 ? 1 : 0) : v.trafficDir.dz * v.trafficSpeed;
-          const velDamp = braking ? 13.5 : 6.5;
+          const allowLateral = v.trafficSpeed > 0.3 || Math.abs(bypassShift) > 0.4 || reversingOut;
+          const fwdSpdCmd = reversingOut ? -2.4 : v.trafficSpeed;
+          const laneVx = horizontal ? v.trafficDir.dx * fwdSpdCmd : allowLateral ? correctCrossVel : 0;
+          const laneVz = horizontal ? (allowLateral ? correctCrossVel : 0) : v.trafficDir.dz * fwdSpdCmd;
+          const velDamp = braking && !activeBypass ? 13.5 : 6.5;
           v.vx = THREE.MathUtils.damp(v.vx, laneVx, velDamp, dt);
           v.vz = THREE.MathUtils.damp(v.vz, laneVz, velDamp, dt);
           v.x += v.vx * dt;
@@ -6551,7 +8427,7 @@ export class GameEngine {
 
           const desiredYaw =
             Math.atan2(v.trafficDir.dx, v.trafficDir.dz) +
-            THREE.MathUtils.clamp(crossErr * 0.045, -0.22, 0.22) * (horizontal ? -dirSign : dirSign);
+            THREE.MathUtils.clamp(crossErr * 0.055, -0.32, 0.32) * (horizontal ? -dirSign : dirSign);
           let yDiff = desiredYaw - v.yaw;
           while (yDiff > Math.PI) yDiff -= Math.PI * 2;
           while (yDiff < -Math.PI) yDiff += Math.PI * 2;
@@ -6685,7 +8561,7 @@ export class GameEngine {
         p.vy -= 22 * dt;
         const nx = p.x + p.vx * dt;
         const nz = p.z + p.vz * dt;
-        const kcol = this.resolveCircleColliders(nx, nz, 0.42, false);
+        const kcol = this.resolveCircleColliders(nx, nz, 0.42, false, p.y);
         p.x = kcol.x;
         p.z = kcol.z;
         if (kcol.hit) {
@@ -6779,7 +8655,7 @@ export class GameEngine {
           const chaseSpd = 5.5;
           const hnx = p.x + (hdx / Math.max(0.1, hdist)) * chaseSpd * dt;
           const hnz = p.z + (hdz / Math.max(0.1, hdist)) * chaseSpd * dt;
-          const hcol = this.resolveCircleColliders(hnx, hnz, 0.42, false);
+          const hcol = this.resolveCircleColliders(hnx, hnz, 0.42, false, p.y);
           p.x = hcol.x;
           p.z = hcol.z;
           p.rig.root.position.set(p.x, 0, p.z);
@@ -6920,7 +8796,7 @@ export class GameEngine {
       } else {
         const nx = p.x + p.dirX * moveSpeed * dt;
         const nz = p.z + p.dirZ * moveSpeed * dt;
-        const res = this.resolveCircleColliders(nx, nz, 0.4, false);
+        const res = this.resolveCircleColliders(nx, nz, 0.4, false, p.y);
         p.x = res.x;
         p.z = res.z;
         if (res.hit) {
@@ -6961,10 +8837,10 @@ export class GameEngine {
       if (dist > 7 && dist < 35) {
         const nx = en.x + (dx / dist) * 3.4 * dt;
         const nz = en.z + (dz / dist) * 3.4 * dt;
-        const col = this.resolveCircleColliders(nx, nz, 0.42, false);
+        const col = this.resolveCircleColliders(nx, nz, 0.42, false, this.world.groundHeightAt(nx, nz, 0));
         en.x = col.x;
         en.z = col.z;
-        en.rig.root.position.set(en.x, 0, en.z);
+        en.rig.root.position.set(en.x, this.world.groundHeightAt(en.x, en.z, 0), en.z);
         animateCharacter(en.rig, 0.55, true, 0, 'pistol', this.elapsed);
       } else {
         animateCharacter(en.rig, 0, true, 0, 'pistol', this.elapsed);
@@ -6975,7 +8851,7 @@ export class GameEngine {
         if (en.fireCooldown <= 0) {
           en.fireCooldown = 1.45 + Math.random() * 0.7;
           const b = new THREE.Mesh(this.sharedBulletGeo, this.getBulletMat(0xf87171));
-          b.position.set(en.x, 1.3, en.z);
+          b.position.set(en.x, en.rig.root.position.y + 1.3, en.z);
           b.rotation.y = en.yaw;
           this.scene.add(b);
           this.bullets.push({
@@ -7036,7 +8912,8 @@ export class GameEngine {
             vSpd > 10 ? 28 : 14,
             vDirX * launch * 0.7 + nx * launch * 0.45,
             vDirZ * launch * 0.7 + nz * launch * 0.45,
-            2.9 + Math.min(3.5, vSpd * 0.2)
+            2.9 + Math.min(3.5, vSpd * 0.2),
+            false
           );
           if (Math.hypot(v.x - this.px, v.z - this.pz) < 42) {
             this.audio.playPunch();
@@ -7069,7 +8946,8 @@ export class GameEngine {
             vSpd > 10 ? 22 : 10,
             vDirX * launch * 0.65 + nx * launch * 0.5,
             vDirZ * launch * 0.65 + nz * launch * 0.5,
-            2.6 + Math.min(2.8, vSpd * 0.18)
+            2.6 + Math.min(2.8, vSpd * 0.18),
+            false
           );
           if (Math.hypot(v.x - this.px, v.z - this.pz) < 42) {
             this.audio.playPunch();
@@ -7483,12 +9361,86 @@ export class GameEngine {
         for (const v of this.vehicles) {
           if (!v.active || v.wrecked || (!b.fromEnemy && v === this.currentVehicle)) continue;
           if (b.fromEnemy && v === this.currentVehicle) continue;
-          if (Math.hypot(v.x - b.mesh.position.x, v.z - b.mesh.position.z) < VEHICLE_SPECS[v.kind].width * 0.72) {
-            this.damageVehicle(v, b.dmg * 0.28, 'all');
+          const vSpec = VEHICLE_SPECS[v.kind];
+          const bdx = b.mesh.position.x - v.x;
+          const bdz = b.mesh.position.z - v.z;
+          if (Math.abs(bdx) > vSpec.length * 0.7 || Math.abs(bdz) > vSpec.length * 0.7) continue;
+
+          const vFwdX = Math.sin(v.yaw);
+          const vFwdZ = Math.cos(v.yaw);
+          const vRightX = -Math.cos(v.yaw);
+          const vRightZ = Math.sin(v.yaw);
+          const lx = bdx * vRightX + bdz * vRightZ;
+          const lz = bdx * vFwdX + bdz * vFwdZ;
+          const ly = b.mesh.position.y - v.y;
+
+          if (Math.abs(lx) < vSpec.width * 0.56 && Math.abs(lz) < vSpec.length * 0.54 && ly >= -0.2 && ly <= vSpec.height + 0.35) {
+            if (!b.fromEnemy) v.damagedByPlayer = true;
+            // 1. Check 4 wheel tire puncture hitboxes
+            let hitTire = false;
+            if (!isBoatKind(v.kind) && !isSkateboardKind(v.kind) && v.kind !== 'army_tank') {
+              const halfT = vSpec.width * 0.48;
+              const halfWb = vSpec.wheelBase * 0.5;
+              const wRad = v.rig.wheelBaseY ?? 0.38;
+              const wSpots: [number, number][] = [
+                [-halfT, halfWb],
+                [halfT, halfWb],
+                [-halfT, -halfWb],
+                [halfT, -halfWb],
+              ];
+              for (let wi = 0; wi < 4; wi++) {
+                if (v.tires[wi] && Math.hypot(lx - wSpots[wi][0], lz - wSpots[wi][1]) < 0.58 && ly < wRad * 2.2) {
+                  v.tires[wi] = false;
+                  hitTire = true;
+                  this.applyVehicleDamageVisuals(v);
+                  this.audio.playPunch();
+                  this.spawnSmokePuff(b.mesh.position.x, v.y + wRad, b.mesh.position.z, 0x18181b, 0.28, 0.32);
+                  if (v === this.currentVehicle) this.showToast('Пробито колесо!');
+                  break;
+                }
+              }
+            }
+
+            // 2. Check rear-left fuel tank puncture hitbox
+            if (
+              !hitTire &&
+              v.maxFuel > 0 &&
+              v.fuel > 0 &&
+              !v.fuelLeaking &&
+              lz < -vSpec.length * 0.14 &&
+              lz > -vSpec.length * 0.48 &&
+              lx < -vSpec.width * 0.14 &&
+              ly < 0.95
+            ) {
+              v.fuelLeaking = true;
+              this.spawnSmokePuff(b.mesh.position.x, v.y + 0.45, b.mesh.position.z, 0xf59e0b, 0.3, 0.35);
+              if (v === this.currentVehicle) {
+                this.showToast('Пробит бензобак! Топливо вытекает!');
+              } else if (!b.fromEnemy) {
+                this.showToast('Вы прострелили бензобак!');
+              }
+            }
+
+            // 3. Localized body & window pane damage
+            const hitSide: 'front' | 'rear' | 'left' | 'right' =
+              Math.abs(lz / Math.max(0.5, vSpec.length)) >= Math.abs(lx / Math.max(0.5, vSpec.width))
+                ? lz >= 0
+                  ? 'front'
+                  : 'rear'
+                : lx >= 0
+                  ? 'right'
+                  : 'left';
+            if (ly > vSpec.height * 0.54 && v.glassIntact[hitSide]) {
+              v.glassIntact[hitSide] = false;
+              this.audio.playWindshieldShatter();
+              this.spawnGlassBurst(b.mesh.position.x, b.mesh.position.y, b.mesh.position.z, b.vx * 0.05, b.vz * 0.05, 5);
+            }
+
+            this.damageVehicle(v, b.dmg * (hitTire ? 0.12 : 0.28), hitSide);
             if (!b.fromEnemy && v.isPolice) {
               this.reportCrime(1, true);
             }
-            this.spawnSmokePuff(b.mesh.position.x, 0.9, b.mesh.position.z, 0xfef08a, 0.16, 0.18);
+            this.spawnSmokePuff(b.mesh.position.x, Math.max(0.4, b.mesh.position.y), b.mesh.position.z, 0xfef08a, 0.16, 0.18);
             remove = true;
             break;
           }
@@ -7688,7 +9640,9 @@ export class GameEngine {
       _camTarget.set(this.px, focusY, this.pz);
     }
 
-    if (_camGoal.y < (aiming ? this.py + 0.85 : 1.1)) {
+    if (this.isUnderwater) {
+      _camGoal.y = Math.max(-7.0, _camGoal.y);
+    } else if (_camGoal.y < (aiming ? this.py + 0.85 : 1.1)) {
       _camGoal.y = aiming ? this.py + 0.85 : 1.1;
     }
     // Subtle high-speed road rumble / wind vibration above ~85 km/h for visceral speed feel
@@ -7827,15 +9781,48 @@ export class GameEngine {
       if (v.rig.root.visible !== vis) v.rig.root.visible = vis;
     }
 
-    if (this.rainPoints.visible) {
-      const posAttr = this.rainPoints.geometry.getAttribute('position') as THREE.BufferAttribute;
-      for (let i = 0; i < posAttr.count; i++) {
-        let y = posAttr.getY(i) - 28 * dt;
-        if (y < 0) y = 24;
-        posAttr.setY(i, y);
+    if (this.rainStreaks.visible) {
+      const posAttr = this.rainStreaks.geometry.getAttribute('position') as THREE.BufferAttribute;
+      const offsets = this.rainStreakOffsets;
+      const count = offsets.length / 3;
+      const minY = this.py - 2;
+      const maxY = this.py + 24;
+      for (let i = 0; i < count; i++) {
+        let rx = offsets[i * 3] + 4.4 * dt;
+        let ry = offsets[i * 3 + 1] - 32 * dt;
+        let rz = offsets[i * 3 + 2] + 2.4 * dt;
+        if (ry < minY) ry = maxY;
+        if (rx > 29) rx -= 58;
+        if (rz > 29) rz -= 58;
+        offsets[i * 3] = rx;
+        offsets[i * 3 + 1] = ry;
+        offsets[i * 3 + 2] = rz;
+        posAttr.setXYZ(i * 2, rx, ry, rz);
+        posAttr.setXYZ(i * 2 + 1, rx - 0.14, ry + 0.96, rz - 0.08);
       }
       posAttr.needsUpdate = true;
-      this.rainPoints.position.set(this.px, 0, this.pz);
+      this.rainStreaks.position.set(this.px, 0, this.pz);
+
+      const dummy = this._splashDummy;
+      for (let i = 0; i < this.rainSplashData.length; i++) {
+        const sp = this.rainSplashData[i];
+        sp.phase += sp.speed * dt;
+        if (sp.phase >= 1) {
+          sp.phase -= 1;
+          sp.x = this.px + (Math.random() - 0.5) * 38;
+          sp.z = this.pz + (Math.random() - 0.5) * 38;
+          sp.y = this.world.isDeepWater(sp.x, sp.z)
+            ? -99
+            : this.world.groundHeightAt(sp.x, sp.z, 0) + 0.03;
+        }
+        const scale = sp.y < -50 ? 0.001 : 0.45 + sp.phase * 1.9;
+        const pulse = sp.y < -50 ? 0.001 : Math.sin(sp.phase * Math.PI);
+        dummy.position.set(sp.x, sp.y, sp.z);
+        dummy.scale.set(scale, 1, scale * (0.4 + 0.6 * pulse));
+        dummy.updateMatrix();
+        this.rainSplashes.setMatrixAt(i, dummy.matrix);
+      }
+      this.rainSplashes.instanceMatrix.needsUpdate = true;
     }
   }
 
@@ -7867,6 +9854,9 @@ export class GameEngine {
         blips.push({ x: stop.x, z: stop.z, type: 'busStop' });
       }
     }
+    if (this.waypoint) {
+      blips.push({ x: this.waypoint.x, z: this.waypoint.z, type: 'waypoint' });
+    }
     if (this.activeTaxiOrder) {
       const tx = this.activeTaxiOrder.stage === 'to_pickup' ? this.activeTaxiOrder.pickupX : this.activeTaxiOrder.dropoffX;
       const tz = this.activeTaxiOrder.stage === 'to_pickup' ? this.activeTaxiOrder.pickupZ : this.activeTaxiOrder.dropoffZ;
@@ -7888,6 +9878,12 @@ export class GameEngine {
       if (b.serviceType) {
         blips.push({ x: b.centerX, z: b.centerZ, type: b.serviceType });
       }
+    }
+    for (const h of this.world.hospitals) {
+      blips.push({ x: h.x, z: h.z, type: 'hospital' });
+    }
+    for (const gs of this.world.gasStations) {
+      blips.push({ x: gs.x, z: gs.z, type: 'gas' });
     }
     for (const pk of this.pickups) {
       if (pk.cooldown <= 0) {
@@ -8037,6 +10033,80 @@ export class GameEngine {
       aimTargetHostile,
       isDancing: this.isDancing,
       isSwimming: this.isSwimming,
+      isUnderwater: this.isUnderwater,
+      isSprinting: this.isSprintingFoot,
+      stamina: Math.round((this.stamina / Math.max(1, this.getMaxStamina())) * 100),
+      staminaExhausted: this.staminaExhausted,
+      oxygen: Math.round((this.oxygen / Math.max(1, this.getMaxOxygen())) * 100),
+      playerStats: { ...this.playerStats },
+      vehicleSinking: Boolean(this.currentVehicle?.sinking),
+      isVehicleFlipped: Boolean(
+        this.currentVehicle &&
+          (this.currentVehicle.isInverted || Math.abs(normalizeAngle(this.currentVehicle.rollAngle)) >= 0.72)
+      ),
+      vehicleSurface: this.currentVehicle?.surfaceType,
+      fuelPct:
+        this.currentVehicle && this.currentVehicle.maxFuel > 0
+          ? Math.round((this.currentVehicle.fuel / this.currentVehicle.maxFuel) * 100)
+          : 100,
+      fuelLiters: this.currentVehicle ? Math.round(this.currentVehicle.fuel) : 0,
+      fuelMaxLiters: this.currentVehicle ? this.currentVehicle.maxFuel : 0,
+      fuelLeaking: Boolean(this.currentVehicle?.fuelLeaking),
+      engineStalled: Boolean(this.currentVehicle?.engineStalled),
+      flatTires: this.currentVehicle ? [...this.currentVehicle.tires] : [true, true, true, true],
+      nearGasPump: (() => {
+        const gInfo = this.getNearestGasPumpInfo(this.px, this.pz);
+        return gInfo
+          ? {
+              stationName: gInfo.station.name,
+              fillCost: gInfo.fillCost,
+              needsPatch: gInfo.needsPatch,
+            }
+          : null;
+      })(),
+      nearHospital: (() => {
+        const hInfo = !this.currentVehicle ? this.getNearestHospitalInfo(this.px, this.pz) : null;
+        return hInfo && this.health < 100
+          ? {
+              name: hInfo.hospital.name,
+              healCost: hInfo.healCost,
+            }
+          : null;
+      })(),
+      robbableTarget: (() => {
+        if (this.activeRobbery) {
+          return {
+            name: this.activeRobbery.name,
+            active: true,
+            progress: this.activeRobbery.progress,
+            rewardEstimate: 550,
+            cooldownLeft: 0,
+          };
+        }
+        const rt = this.getNearbyRobbableTarget();
+        return rt
+          ? {
+              name: rt.name,
+              active: false,
+              progress: 0,
+              rewardEstimate: rt.rewardEstimate,
+              cooldownLeft: rt.cooldownLeft,
+            }
+          : null;
+      })(),
+      waypoint: this.waypoint ? { ...this.waypoint } : null,
+      gpsRoute: this.gpsRoute,
+      gpsTarget: (() => {
+        const t = this.resolveActiveGpsTarget();
+        if (!t) return null;
+        return {
+          x: t.x,
+          z: t.z,
+          distance: Math.round(Math.hypot(t.x - this.px, t.z - this.pz)),
+          color: t.color,
+          label: t.label,
+        };
+      })(),
       mission,
       completedMissions: this.completedMissions,
       voiceSubtitle: this.voiceSubtitle,
@@ -8093,9 +10163,12 @@ export class GameEngine {
         driverEarnedToday: this.driverEarnedToday,
         driverCompletedTrips: this.driverCompletedTrips,
         driverRating: Number(this.driverRating.toFixed(2)),
+        streak: this.taxiStreak,
+        multiplier: this.getTaxiMultiplier(),
         activeOrder: this.activeTaxiOrder
           ? {
               ...this.activeTaxiOrder,
+              timeLeft: Math.ceil(this.activeTaxiOrder.timeLeft),
               distM: Math.round(
                 Math.hypot(
                   (this.activeTaxiOrder.stage === 'to_pickup'
@@ -8165,6 +10238,15 @@ export class GameEngine {
     this.elapsed += dt;
     this.gameMinutes += dt * 1.2;
 
+    if (this.settings.weather === 'rain') {
+      if (this.roadWetness < 1) {
+        this.roadWetness = Math.min(1, this.roadWetness + dt * 0.065);
+      }
+    } else if (this.roadWetness > 0) {
+      this.roadWetness = Math.max(0, this.roadWetness - dt * 0.028);
+    }
+    this.world.updateWeatherVisuals(this.roadWetness);
+
     this.fpsAccum += dt;
     this.fpsFrames++;
     if (this.fpsAccum >= 0.5) {
@@ -8230,12 +10312,29 @@ export class GameEngine {
     } else if (this.wastedTimer > 0) {
       this.wastedTimer -= dt;
       if (this.wastedTimer <= 0) {
-        this.px = 40;
-        this.py = 0;
-        this.pz = 46;
+        let nearestHosp = this.world.hospitals[0];
+        let bestHDist = Infinity;
+        for (const h of this.world.hospitals) {
+          const d = Math.hypot(h.entranceX - this.px, h.entranceZ - this.pz);
+          if (d < bestHDist) {
+            bestHDist = d;
+            nearestHosp = h;
+          }
+        }
+        this.px = nearestHosp ? nearestHosp.entranceX : 40;
+        this.pz = nearestHosp ? nearestHosp.entranceZ : 46;
+        this.py = Math.max(0, this.world.groundHeightAt(this.px, this.pz, 0));
+        this.pvy = 0;
+        this.pGrounded = true;
+        this.isSwimming = false;
+        this.isUnderwater = false;
         this.health = 100;
+        this.oxygen = this.getMaxOxygen();
+        this.stamina = this.getMaxStamina();
         this.cash = Math.max(0, this.cash - 100);
-        this.showToast('Выписан из госпиталя (-$100)');
+        this.showToast(
+          nearestHosp ? `Выписан из: ${nearestHosp.name} (-$100)` : 'Выписан из госпиталя (-$100)'
+        );
       }
     } else if (this.activeCutscene) {
       // Freeze player movement/physics while cinematic cutscene directs camera & actors
@@ -8247,8 +10346,11 @@ export class GameEngine {
       this.updatePlayerOnFoot(dt);
     }
 
+    this.updateRobberyTick(dt);
     this.updateTaxiSystems(dt);
     this.updateTrafficAndPolice(dt);
+    this.updateSinkingVehicles(dt);
+    this.updateGpsNavigator(dt);
     this.updatePedestriansAndEnemies(dt);
     this.updateGiantBoss(dt);
     this.updateWorldCrimeEvents(dt);
@@ -8303,7 +10405,7 @@ export class GameEngine {
     }
     this.audio.updateContinuous(
       speedRatio,
-      Boolean(this.currentVehicle),
+      Boolean(this.currentVehicle && !isSkateboardKind(this.currentVehicle.kind)),
       this.wantedLevel,
       dt,
       this.currentVehicle?.kind,
@@ -8436,26 +10538,63 @@ export class GameEngine {
       if (a.isTraffic && closing > 2.2) a.trafficSpeed *= 0.25;
       if (b.isTraffic && closing > 2.2) b.trafficSpeed *= 0.25;
 
-      // Directional bumper/hood deformation matching actual impact side!
+      // Directional bumper/hood/side deformation matching actual impact side!
       if (closing > 5.8) {
         const aDot = aFx * nx + aFz * nz;
         const bDot = bFx * -nx + bFz * -nz;
-        const sideA: 'front' | 'rear' | 'all' = aDot > 0.45 ? 'front' : aDot < -0.45 ? 'rear' : 'all';
-        const sideB: 'front' | 'rear' | 'all' = bDot > 0.45 ? 'front' : bDot < -0.45 ? 'rear' : 'all';
-        const baseDmg = (closing - 5.2) * 1.45;
+        const aRightDot = aRx * nx + aRz * nz;
+        const bRightDot = bRx * -nx + bRz * -nz;
+        const sideA: 'front' | 'rear' | 'left' | 'right' =
+          Math.abs(aDot) >= Math.abs(aRightDot)
+            ? aDot >= 0
+              ? 'front'
+              : 'rear'
+            : aRightDot >= 0
+              ? 'right'
+              : 'left';
+        const sideB: 'front' | 'rear' | 'left' | 'right' =
+          Math.abs(bDot) >= Math.abs(bRightDot)
+            ? bDot >= 0
+              ? 'front'
+              : 'rear'
+            : bRightDot >= 0
+              ? 'right'
+              : 'left';
+        if (aIsPlayer) {
+          a.damagedByPlayer = true;
+          b.damagedByPlayer = true;
+        }
+        // Speed-scaled car-to-car damage
+        const baseDmg = Math.pow(Math.max(0, closing - 4.5) / 6.0, 1.45) * 12;
         this.damageVehicle(a, baseDmg * aShare, sideA);
         this.damageVehicle(b, baseDmg * bShare * 1.15, sideB);
         a.suspVel -= Math.min(4.0, closing * 0.24) * aShare;
         b.suspVel -= Math.min(4.0, closing * 0.24) * bShare;
+        // Side T-bone impacts impart realistic rollover torque!
+        if (closing > 8.5) {
+          if (Math.abs(bDot) < 0.58) {
+            const sideSignB = Math.sign(-(nx * bRx + nz * bRz) || 1);
+            b.rollVel += sideSignB * Math.min(4.8, (closing - 7) * 0.28 * bShare);
+          }
+          if (Math.abs(aDot) < 0.58) {
+            const sideSignA = Math.sign((nx * aRx + nz * aRz) || 1);
+            a.rollVel += sideSignA * Math.min(4.8, (closing - 7) * 0.28 * aShare);
+          }
+        }
 
         if (aIsPlayer || Math.hypot(a.x - this.px, a.z - this.pz) < 46) {
           this.audio.playCrash();
           this.spawnSmokePuff(contactX, Math.max(a.y, b.y) + 0.65, contactZ, 0xfb923c, 0.26, 0.24);
           this.spawnSmokePuff(contactX, Math.max(a.y, b.y) + 0.85, contactZ, 0xd4d4d8, 0.42, 0.55);
           if (aIsPlayer) {
+            const playerSpd = Math.hypot(a.vx, a.vz);
             this.camShakeTimer = 0.24;
             this.camShakeMag = Math.min(0.42, closing * 0.018);
-            if (b.isPolice && closing > 6.5) {
+            if (closing > 12.0) {
+              const drvDmg = Math.round(THREE.MathUtils.clamp((closing - 11.0) * 1.35, 3, 24));
+              this.takeDamage(drvDmg, false);
+            }
+            if (b.isPolice && closing > 8.5 && playerSpd > 6.5) {
               this.addCrimeHeat(28 + closing * 2.5, true);
             }
             if (this.activeTaxiOrder?.stage === 'to_dropoff' && closing > 7.5) {
@@ -8463,7 +10602,7 @@ export class GameEngine {
               this.showToast('Осторожнее на дороге — клиент в салоне!');
             }
             // Realistic frontal-angle windshield ejection (±38° cone, high speed & head-on Δv)
-            if (aDot >= 0.788 && closing >= 22.0 && Math.hypot(a.vx, a.vz) >= 18.0) {
+            if (aDot >= 0.788 && closing >= 22.0 && playerSpd >= 18.0) {
               this.ejectPlayerThroughWindshield(a, closing);
             }
           }
@@ -8473,6 +10612,65 @@ export class GameEngine {
 
     a.rig.root.position.set(a.x, a.y, a.z);
     b.rig.root.position.set(b.x, b.y, b.z);
+  }
+
+  private updateRobberyTick(dt: number): void {
+    this.robberyCooldowns.forEach((sec, key) => {
+      if (sec <= dt) this.robberyCooldowns.delete(key);
+      else this.robberyCooldowns.set(key, sec - dt);
+    });
+
+    if (
+      !this.activeRobbery &&
+      !this.currentVehicle &&
+      this.isAimingActive() &&
+      this.isFirearm(this.weapon) &&
+      this.wastedTimer <= 0 &&
+      this.bustedTimer <= 0
+    ) {
+      const tgt = this.getNearbyRobbableTarget();
+      if (tgt && tgt.cooldownLeft <= 0) {
+        this.startRobbery();
+      }
+    }
+
+    if (!this.activeRobbery) return;
+    if (
+      this.currentVehicle ||
+      this.wastedTimer > 0 ||
+      this.bustedTimer > 0 ||
+      Math.hypot(this.px - this.activeRobbery.x, this.pz - this.activeRobbery.z) > 7.5
+    ) {
+      this.activeRobbery = null;
+      this.showToast('Ограбление прервано — вы отошли от кассы!');
+      return;
+    }
+
+    this.activeRobbery.progress = Math.min(
+      1,
+      this.activeRobbery.progress + dt / this.activeRobbery.duration
+    );
+
+    if (this.activeRobbery.progress >= 0.28 && !this.activeRobbery.alarmTriggered) {
+      this.activeRobbery.alarmTriggered = true;
+      if (this.wantedLevel < 2) {
+        this.addWanted(2 - this.wantedLevel, true);
+      } else {
+        this.addCrimeHeat(80, true);
+      }
+      this.audio.playRadioBeep();
+      this.showToast('ТРЕВОГА! Продавец вызвал полицию!');
+    }
+
+    if (this.activeRobbery.progress >= 1) {
+      const reward = 340 + Math.floor(Math.random() * 490);
+      this.cash += reward;
+      this.robberyCooldowns.set(this.activeRobbery.id, 90);
+      const name = this.activeRobbery.name;
+      this.activeRobbery = null;
+      this.audio.playMissionComplete();
+      this.showToast(`Касса ${name} ограблена! +$${reward}`);
+    }
   }
 
   private clearWorldCrime(): void {
@@ -8515,7 +10713,7 @@ export class GameEngine {
       // Find a nearby active civilian/parked vehicle (not player's car, not a bus/boat)
       let bestDist = 75;
       for (const v of this.vehicles) {
-        if (!v.active || v === this.currentVehicle || v.wrecked || v.kind === 'bus' || isBoatKind(v.kind) || v.isPolice) continue;
+        if (!v.active || v === this.currentVehicle || v.wrecked || v.kind === 'bus' || isBoatKind(v.kind) || isSkateboardKind(v.kind) || v.isPolice) continue;
         const d = Math.hypot(v.x - this.px, v.z - this.pz);
         if (d > 16 && d < bestDist) {
           bestDist = d;
@@ -8557,7 +10755,7 @@ export class GameEngine {
       spawnZ = targetOfficer.z + (Math.random() < 0.5 ? 12 : -12);
     }
 
-    const safe = this.resolveCircleColliders(spawnX, spawnZ, 0.5, false);
+    const safe = this.resolveCircleColliders(spawnX, spawnZ, 0.5, false, this.world.groundHeightAt(spawnX, spawnZ, 0));
     const rig = buildPedestrianMesh(kind === 'robbery' ? 0x18181b : 0x991b1b, 0x09090b);
     rig.root.position.set(safe.x, Math.max(0, this.world.groundHeightAt(safe.x, safe.z)), safe.z);
     this.scene.add(rig.root);
@@ -8725,7 +10923,7 @@ export class GameEngine {
     }
 
     if (speed > 0 && (Math.abs(moveX) > 0.01 || Math.abs(moveZ) > 0.01)) {
-      const col = this.resolveCircleColliders(ev.x + moveX * speed * dt, ev.z + moveZ * speed * dt, 0.45, false);
+      const col = this.resolveCircleColliders(ev.x + moveX * speed * dt, ev.z + moveZ * speed * dt, 0.45, false, ev.y);
       ev.x = col.x;
       ev.z = col.z;
       ev.yaw = Math.atan2(moveX, moveZ);
@@ -8852,7 +11050,7 @@ export class GameEngine {
         moveSpeed = 5.4;
         const nx = boss.x + (dx / Math.max(0.1, dist)) * moveSpeed * dt;
         const nz = boss.z + (dz / Math.max(0.1, dist)) * moveSpeed * dt;
-        const col = this.resolveCircleColliders(nx, nz, 0.85, false);
+        const col = this.resolveCircleColliders(nx, nz, 0.85, false, boss.y);
         boss.x = col.x;
         boss.z = col.z;
       } else if (boss.attackCooldown <= 0) {
@@ -9104,6 +11302,15 @@ export class GameEngine {
     this.audio.unlock();
     this.keys[e.code] = true;
     if (e.code === 'KeyF' || e.code === 'KeyE') this.enterOrExitVehicle();
+    if (e.code === 'KeyX' && !e.repeat) this.flipCurrentVehicle();
+    if (e.code === 'KeyB' && !e.repeat) this.startRobbery();
+    if (e.code === 'KeyV' && !e.repeat) {
+      if (this.getNearestGasPumpInfo(this.px, this.pz)) {
+        this.refuelCurrentVehicle();
+      } else {
+        this.healAtNearestHospital();
+      }
+    }
     if (e.code === 'KeyQ') this.cycleWeapon();
     if (e.code === 'KeyC') this.toggleAim();
     if (e.code === 'KeyG') this.toggleDance();
@@ -9221,7 +11428,7 @@ export class GameEngine {
     taxi.vz = THREE.MathUtils.damp(taxi.vz, dirZ * targetSpd, damping, dt);
     taxi.x += taxi.vx * dt;
     taxi.z += taxi.vz * dt;
-    const col = this.resolveCircleColliders(taxi.x, taxi.z, 1.3, true);
+    const col = this.resolveCircleColliders(taxi.x, taxi.z, 1.3, true, taxi.y);
     taxi.x = col.x;
     taxi.z = col.z;
 
@@ -9345,11 +11552,24 @@ export class GameEngine {
     // 2. Player Taxi Driver Career Order Progression
     if (this.activeTaxiOrder) {
       const ord = this.activeTaxiOrder;
+      ord.timeLeft = Math.max(0, ord.timeLeft - dt);
+      if (ord.timeLeft <= 0) {
+        this.activeTaxiOrder = null;
+        this.taxiStreak = 0;
+        this.taxiBeacon.visible = false;
+        this.taxiClientPed.root.visible = false;
+        this.gpsRouteKey = '';
+        this.driverRating = Math.max(3.5, this.driverRating - 0.12);
+        this.refreshTaxiOrders();
+        this.showToast('Время заказа истекло! Серия доставок сброшена.');
+        this.emitHudSnapshot();
+        return;
+      }
       const tx = ord.stage === 'to_pickup' ? ord.pickupX : ord.dropoffX;
       const tz = ord.stage === 'to_pickup' ? ord.pickupZ : ord.dropoffZ;
       const ty = Math.max(0, this.world.groundHeightAt(tx, tz, 0));
       this.taxiBeacon.position.set(tx, ty, tz);
-      this.taxiBeaconMat.color.setHex(ord.stage === 'to_pickup' ? 0xfacc15 : 0x22c55e);
+      this.taxiBeaconMat.color.setHex(ord.isExpress ? 0xfbbf24 : ord.stage === 'to_pickup' ? 0xfacc15 : 0x22c55e);
       this.taxiBeacon.visible = true;
       this.taxiBeacon.rotation.y += dt * 1.4;
 
@@ -9381,11 +11601,17 @@ export class GameEngine {
           if (Math.hypot(this.px - wx, this.pz - wz) < 3.5 || ord.pedBoardingTimer >= 0.75) {
             ord.stage = 'to_dropoff';
             ord.pedBoardingTimer = 0;
+            ord.timeLeft = ord.timeLimit;
+            this.gpsRouteKey = '';
             this.taxiClientPed.root.visible = false;
             this.audio.playDoor();
             this.audio.playPickup();
-            this.speakLine(`Клиент в салоне! Маршрут: ${ord.toName}.`);
-            this.showToast(`Клиент ${ord.passengerName} сел! Везите в: ${ord.toName}`);
+            this.speakLine(`Клиент в салоне! У вас ${ord.timeLimit} секунд до точки ${ord.toName}.`);
+            this.showToast(
+              ord.isExpress
+                ? `СРОЧНО (${ord.timeLimit}с)! Везите в: ${ord.toName}`
+                : `Клиент сел (${ord.timeLimit}с)! Везите в: ${ord.toName}`
+            );
             this.emitHudSnapshot();
           }
         } else {
@@ -9400,26 +11626,28 @@ export class GameEngine {
         this.taxiClientPed.root.visible = false;
         const curbDist = Math.hypot(this.px - tx, this.pz - tz);
         if (inTaxi && curbDist < 14.5 && spd < 10.0) {
+          this.taxiStreak++;
+          const mult = this.getTaxiMultiplier();
           const tip = this.orderCrashCount === 0 ? Math.round(ord.fare * 0.25) : 0;
-          const total = ord.fare + tip;
+          const speedBonus = ord.isExpress && ord.timeLeft >= ord.timeLimit * 0.3 ? Math.round(ord.fare * 0.4) : 0;
+          const total = Math.round((ord.fare + tip + speedBonus) * mult);
           this.cash += total;
           this.driverEarnedToday += total;
           this.driverCompletedTrips++;
           this.driverRating = THREE.MathUtils.clamp(
-            this.driverRating + (this.orderCrashCount === 0 ? 0.02 : -0.06),
+            this.driverRating + (this.orderCrashCount === 0 ? 0.03 : -0.05),
             3.5,
             5.0
           );
           this.activeTaxiOrder = null;
           this.taxiBeacon.visible = false;
+          this.gpsRouteKey = '';
           this.refreshTaxiOrders();
           this.audio.playDoor();
           this.audio.playMissionComplete();
-          this.speakLine(`Поездка завершена! Заработано ${total} долларов.`);
+          this.speakLine(`Поездка завершена! Заработано ${total} долларов. Серия ${this.taxiStreak}.`);
           this.showToast(
-            tip > 0
-              ? `Заказ выполнен: +$${ord.fare} + $${tip} чаевых!`
-              : `Заказ выполнен: +$${ord.fare}`
+            `+$${total} (x${mult.toFixed(2)} серия ${this.taxiStreak}${speedBonus > 0 ? ' + бонус за скорость!' : ''})`
           );
           this.emitHudSnapshot();
         }

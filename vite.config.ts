@@ -116,6 +116,18 @@ export default defineConfig(() => {
           type: 'module',
         },
       }),
+      // Strip vite-plugin-pwa's unconditional dev HMR script (calls import.meta.hot.send)
+      // because HMR is disabled in AI Studio preview and throws TypeError: reading 'send'.
+      {
+        name: 'strip-pwa-dev-hmr',
+        apply: 'serve',
+        transformIndexHtml: {
+          order: 'post',
+          handler(html: string): string {
+            return html.replace(/<script id="vite-plugin-pwa:register-dev-sw"[\s\S]*?<\/script>/g, '');
+          },
+        },
+      },
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.

@@ -5,12 +5,21 @@ import {
   Car,
   CheckCircle2,
   Compass,
+  Crosshair,
+  Dumbbell,
+  Fuel,
+  HeartPulse,
   LocateFixed,
   MapPin,
   Navigation,
+  Plus,
   RefreshCw,
+  Scissors,
+  Shirt,
+  ShoppingBasket,
   SkipForward,
   Star,
+  Utensils,
   XCircle,
   ZoomIn,
   ZoomOut,
@@ -18,6 +27,7 @@ import {
 import { GameEngine } from '../../game/engine';
 import { HudSnapshot } from '../../game/types';
 import { BUS_ROUTES, BUS_STOPS, findRoadRoute, ROAD_SEGMENTS, TAXI_DEPOT_POS } from '../../game/world';
+import { drawMapServiceIcon } from '../mapIcons';
 
 interface LandmarkPoint {
   name: string;
@@ -45,19 +55,48 @@ const ISLAND_LANDMARKS: LandmarkPoint[] = [
   { name: 'Закусочная 24/7', tag: 'Еда', x: -64, z: 108 },
   { name: 'Аптека Восток', tag: 'Аптека', x: 152, z: -66 },
   { name: 'Автосалон', tag: 'Авто', x: 64, z: -50 },
+  { name: 'Качалка Titan', tag: 'Зал', x: -96, z: -16 },
+  { name: 'Скейт-парк', tag: 'Скейты', x: -80, z: 162 },
+  { name: 'Пальма Фреш 24/7', tag: 'Продукты', x: -16, z: 160 },
+  { name: 'АЗС Пальма-Бич', tag: 'Заправка', x: -167, z: 164 },
+  { name: 'Центральный Госпиталь', tag: 'Больница', x: -266, z: 80 },
   { name: 'Заводы (Магистраль)', tag: 'Промзона', x: 1580, z: -120 },
   { name: 'Пирс с катерами', tag: 'Лодки', x: 0, z: 248 },
 ];
 
-const MAP_LEGEND = [
+const MAP_LEGEND: {
+  glyph?: string;
+  icon?:
+    | 'barber'
+    | 'clothing'
+    | 'weapons'
+    | 'food'
+    | 'grocery'
+    | 'gas'
+    | 'hospital'
+    | 'pharmacy'
+    | 'gym'
+    | 'taxi'
+    | 'bus';
+  bg: string;
+  text: string;
+  label: string;
+}[] = [
   { glyph: 'С', bg: 'bg-cyan-500', text: 'text-cyan-950', label: 'Сюжет' },
-  { glyph: 'Т', bg: 'bg-amber-400', text: 'text-zinc-950', label: 'Таксопарк' },
-  { glyph: 'А', bg: 'bg-sky-600', text: 'text-white', label: 'Автобус' },
+  { glyph: 'М', bg: 'bg-red-500', text: 'text-white', label: 'Миссия' },
+  { glyph: 'З', bg: 'bg-amber-500', text: 'text-zinc-950', label: 'Задание' },
   { glyph: 'К', bg: 'bg-emerald-600', text: 'text-white', label: 'Клиент' },
-  { glyph: 'Г', bg: 'bg-orange-600', text: 'text-white', label: 'Оружие' },
-  { glyph: 'О', bg: 'bg-purple-600', text: 'text-white', label: 'Одежда' },
-  { glyph: '+', bg: 'bg-rose-600', text: 'text-white', label: 'Аптека' },
-  { glyph: '!', bg: 'bg-red-500', text: 'text-white', label: 'Миссия' },
+  { icon: 'barber', bg: 'bg-cyan-600', text: 'text-white', label: 'Барбер' },
+  { icon: 'clothing', bg: 'bg-purple-600', text: 'text-white', label: 'Одежда' },
+  { icon: 'weapons', bg: 'bg-orange-600', text: 'text-white', label: 'Оружие' },
+  { icon: 'food', bg: 'bg-emerald-600', text: 'text-white', label: 'Еда' },
+  { icon: 'grocery', bg: 'bg-lime-600', text: 'text-white', label: '24/7' },
+  { icon: 'gas', bg: 'bg-amber-500', text: 'text-zinc-950', label: 'АЗС' },
+  { icon: 'hospital', bg: 'bg-red-600', text: 'text-white', label: 'Больница' },
+  { icon: 'pharmacy', bg: 'bg-rose-600', text: 'text-white', label: 'Аптека' },
+  { icon: 'gym', bg: 'bg-amber-600', text: 'text-zinc-950', label: 'Качалка' },
+  { icon: 'bus', bg: 'bg-sky-600', text: 'text-white', label: 'Автобус' },
+  { glyph: '★', bg: 'bg-fuchsia-500', text: 'text-white', label: 'Метка' },
 ];
 
 function guessDistrictAt(x: number, z: number): string {
@@ -77,6 +116,7 @@ function guessDistrictAt(x: number, z: number): string {
   if (x < -260 && z >= -260 && z <= 280) return 'Сан-Верде Уэст';
   if (x < -140 && z < -45) return 'Город Сан-Верде';
   if (x > 140 && z < -45) return 'Городок Бэйсайд';
+  if (x >= -106 && x <= -54 && z >= 140 && z <= 185) return 'Скейт-парк Санта-Пальма';
   if (z > 125 && z <= 360) return 'Бухта Санта-Пальма';
   if (Math.abs(x) > 840 || Math.abs(z) > 810) return 'Кольцевая магистраль';
   return 'Центр Лос-Пальма';
@@ -278,8 +318,8 @@ export const TaxiAndMapApp: React.FC<TaxiAndMapAppProps> = ({
       : pin.z;
     const roadRoute = findRoadRoute(hud.playerX, hud.playerZ, gpsTargetX, gpsTargetZ);
     ctx.setLineDash([10, 8]);
-    ctx.strokeStyle = activeOrd ? '#22c55e' : '#facc15';
-    ctx.lineWidth = 4;
+    ctx.strokeStyle = activeOrd ? (activeOrd.isExpress ? '#fbbf24' : '#22c55e') : '#e879f9';
+    ctx.lineWidth = 4.5;
     ctx.lineJoin = 'round';
     ctx.lineCap = 'round';
     ctx.beginPath();
@@ -318,52 +358,42 @@ export const TaxiAndMapApp: React.FC<TaxiAndMapAppProps> = ({
 
     // Service shops
     for (const sh of shops) {
-      const bg =
-        sh.serviceType === 'clothing'
-          ? '#9333ea'
-          : sh.serviceType === 'barber'
-          ? '#0891b2'
-          : sh.serviceType === 'food'
-          ? '#16a34a'
-          : sh.serviceType === 'pharmacy'
-          ? '#e11d48'
-          : sh.serviceType === 'dealer'
-          ? '#0284c7'
-          : '#ea580c';
-      const glyph =
-        sh.serviceType === 'clothing'
-          ? 'О'
-          : sh.serviceType === 'barber'
-          ? 'Б'
-          : sh.serviceType === 'food'
-          ? 'Е'
-          : sh.serviceType === 'pharmacy'
-          ? '+'
-          : sh.serviceType === 'dealer'
-          ? 'М'
-          : 'Г';
-      drawMapBadge(ctx, sh.x * s, sh.z * s, 10, bg, '#ffffff', glyph);
+      const iconKind =
+        sh.serviceType === 'clothing' ||
+        sh.serviceType === 'barber' ||
+        sh.serviceType === 'food' ||
+        sh.serviceType === 'grocery' ||
+        sh.serviceType === 'pharmacy' ||
+        sh.serviceType === 'dealer' ||
+        sh.serviceType === 'gym'
+          ? sh.serviceType
+          : 'weapons';
+      drawMapServiceIcon(ctx, sh.x * s, sh.z * s, 10.5, iconKind);
     }
 
-    // Taxi Depot badge ("Т")
-    drawMapBadge(ctx, TAXI_DEPOT_POS.x * s, TAXI_DEPOT_POS.z * s, 12.5, '#facc15', '#18181b', 'Т', '#18181b');
+    // Taxi Depot icon
+    drawMapServiceIcon(ctx, TAXI_DEPOT_POS.x * s, TAXI_DEPOT_POS.z * s, 12.5, 'taxiDepot');
 
-    // Live blips: story, mission, bus, taxiOrder, boat
+    // Live blips: letters for tasks/missions (С, М, З, К, П), icons for transit/boats/gas/hospitals
     for (const b of hud.blips) {
       if (b.type === 'story') {
         drawMapBadge(ctx, b.x * s, b.z * s, 13, '#06b6d4', '#ecfeff', 'С', '#083344');
       } else if (b.type === 'mission') {
-        drawMapBadge(ctx, b.x * s, b.z * s, 12, '#ef4444', '#fef08a', '!');
+        drawMapBadge(ctx, b.x * s, b.z * s, 12, '#ef4444', '#fef08a', 'М');
       } else if (b.type === 'passive') {
-        drawMapBadge(ctx, b.x * s, b.z * s, 10, '#f59e0b', '#451a03', '?', '#18181b');
+        drawMapBadge(ctx, b.x * s, b.z * s, 10.5, '#f59e0b', '#451a03', 'З', '#18181b');
       } else if (b.type === 'bus') {
-        drawMapBadge(ctx, b.x * s, b.z * s, 10.5, '#0284c7', '#e0f2fe', 'А');
+        drawMapServiceIcon(ctx, b.x * s, b.z * s, 10.5, 'bus');
+      } else if (b.type === 'gas') {
+        drawMapServiceIcon(ctx, b.x * s, b.z * s, 10.5, 'gas');
+      } else if (b.type === 'hospital') {
+        drawMapServiceIcon(ctx, b.x * s, b.z * s, 11, 'hospital');
       } else if (b.type === 'taxiOrder') {
         drawMapBadge(ctx, b.x * s, b.z * s, 12.5, '#16a34a', '#fef08a', 'К');
       } else if (b.type === 'police') {
         drawMapBadge(ctx, b.x * s, b.z * s, 9, '#2563eb', '#ffffff', 'П');
       } else if (b.type === 'boat') {
-        drawMapBadge(ctx, b.x * s, b.z * s, 9, '#06b6d4', '#cffafe', 'Л', '#083344');
+        drawMapServiceIcon(ctx, b.x * s, b.z * s, 9.5, 'boat');
       }
     }
 
@@ -388,9 +418,9 @@ export const TaxiAndMapApp: React.FC<TaxiAndMapAppProps> = ({
     ctx.stroke();
     ctx.restore();
 
-    // Destination pin
+    // Destination pin (custom GPS waypoint)
     if (!activeOrd) {
-      drawMapBadge(ctx, pin.x * s, pin.z * s, 12, '#facc15', '#ffffff', '★', '#18181b');
+      drawMapBadge(ctx, pin.x * s, pin.z * s, 12.5, '#d946ef', '#fdf4ff', '★', '#ffffff');
     }
 
     ctx.restore();
@@ -431,10 +461,14 @@ export const TaxiAndMapApp: React.FC<TaxiAndMapAppProps> = ({
     const px = ((e.clientX - rect.left) / rect.width) * canvas.width;
     const py = ((e.clientY - rect.top) / rect.height) * canvas.height;
     const wPos = canvasToWorld(px, py, canvas.width, canvas.height);
-    setPin({
+    const nextPin = {
       x: Math.round(Math.max(-1020, Math.min(1860, wPos.wx))),
       z: Math.round(Math.max(-920, Math.min(920, wPos.wz))),
-    });
+    };
+    setPin(nextPin);
+    if (mode === 'maps') {
+      engineRef.current?.setGpsTarget(nextPin.x, nextPin.z, guessDistrictAt(nextPin.x, nextPin.z));
+    }
     setStatusMsg(null);
   };
 
@@ -570,11 +604,35 @@ export const TaxiAndMapApp: React.FC<TaxiAndMapAppProps> = ({
       {/* Legend Strip */}
       <div className="px-2.5 py-1 bg-zinc-900/95 border-b border-white/10 flex flex-wrap items-center gap-x-2.5 gap-y-1 shrink-0">
         {MAP_LEGEND.map((item) => (
-          <div key={item.glyph} className="flex items-center gap-1 text-[10px] text-zinc-200 font-medium">
+          <div key={item.label} className="flex items-center gap-1 text-[10px] text-zinc-200 font-medium">
             <span
-              className={`w-3.5 h-3.5 rounded-full ${item.bg} ${item.text} border border-white/60 text-[8px] font-black flex items-center justify-center`}
+              className={`w-4 h-4 rounded-full ${item.bg} ${item.text} border border-white/60 text-[8.5px] font-black flex items-center justify-center`}
             >
-              {item.glyph}
+              {item.icon === 'barber' ? (
+                <Scissors className="w-2.5 h-2.5" />
+              ) : item.icon === 'clothing' ? (
+                <Shirt className="w-2.5 h-2.5" />
+              ) : item.icon === 'weapons' ? (
+                <Crosshair className="w-2.5 h-2.5" />
+              ) : item.icon === 'food' ? (
+                <Utensils className="w-2.5 h-2.5" />
+              ) : item.icon === 'grocery' ? (
+                <ShoppingBasket className="w-2.5 h-2.5" />
+              ) : item.icon === 'gas' ? (
+                <Fuel className="w-2.5 h-2.5" />
+              ) : item.icon === 'hospital' ? (
+                <HeartPulse className="w-2.5 h-2.5" />
+              ) : item.icon === 'pharmacy' ? (
+                <Plus className="w-2.5 h-2.5" strokeWidth={3} />
+              ) : item.icon === 'gym' ? (
+                <Dumbbell className="w-2.5 h-2.5" />
+              ) : item.icon === 'bus' ? (
+                <Bus className="w-2.5 h-2.5" />
+              ) : item.icon === 'taxi' ? (
+                <Car className="w-2.5 h-2.5" />
+              ) : (
+                item.glyph
+              )}
             </span>
             <span>{item.label}</span>
           </div>
@@ -625,25 +683,31 @@ export const TaxiAndMapApp: React.FC<TaxiAndMapAppProps> = ({
               </button>
             </div>
 
-            <div className="grid grid-cols-3 gap-1.5 text-center">
+            <div className="grid grid-cols-4 gap-1.5 text-center">
               <div className="bg-zinc-950/80 rounded-xl p-1.5 border border-white/5">
-                <div className="text-[10px] text-zinc-400 flex items-center justify-center gap-0.5">
-                  <Star className="w-3 h-3 text-amber-400 fill-amber-400" />
+                <div className="text-[9px] text-zinc-400 flex items-center justify-center gap-0.5">
+                  <Star className="w-2.5 h-2.5 text-amber-400 fill-amber-400" />
                   <span>Рейтинг</span>
                 </div>
-                <div className="text-sm font-bold text-amber-300 font-mono-num">
+                <div className="text-xs font-bold text-amber-300 font-mono-num">
                   {(taxiState?.driverRating ?? 5).toFixed(2)}
                 </div>
               </div>
               <div className="bg-zinc-950/80 rounded-xl p-1.5 border border-white/5">
-                <div className="text-[10px] text-zinc-400">Поездок</div>
-                <div className="text-sm font-bold text-white font-mono-num">
+                <div className="text-[9px] text-zinc-400">Серия</div>
+                <div className="text-xs font-bold text-fuchsia-300 font-mono-num">
+                  {taxiState?.streak ?? 0} · x{(taxiState?.multiplier ?? 1).toFixed(2)}
+                </div>
+              </div>
+              <div className="bg-zinc-950/80 rounded-xl p-1.5 border border-white/5">
+                <div className="text-[9px] text-zinc-400">Поездок</div>
+                <div className="text-xs font-bold text-white font-mono-num">
                   {taxiState?.driverCompletedTrips ?? 0}
                 </div>
               </div>
               <div className="bg-zinc-950/80 rounded-xl p-1.5 border border-white/5">
-                <div className="text-[10px] text-zinc-400">Заработано</div>
-                <div className="text-sm font-bold text-emerald-400 font-mono-num">
+                <div className="text-[9px] text-zinc-400">Доход</div>
+                <div className="text-xs font-bold text-emerald-400 font-mono-num">
                   ${taxiState?.driverEarnedToday ?? 0}
                 </div>
               </div>
@@ -684,10 +748,11 @@ export const TaxiAndMapApp: React.FC<TaxiAndMapAppProps> = ({
             <div className="bg-emerald-500/15 border border-emerald-400/40 rounded-2xl p-3 space-y-2">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold text-emerald-300">
+                  {taxiState.activeOrder.isExpress ? 'СРОЧНО · ' : ''}
                   {taxiState.activeOrder.stage === 'to_pickup' ? 'Подача к клиенту' : 'В пути к точке'}
                 </span>
                 <span className="text-xs font-bold text-emerald-400 font-mono-num">
-                  +${taxiState.activeOrder.fare}
+                  +${taxiState.activeOrder.fare} · {taxiState.activeOrder.timeLeft}с
                 </span>
               </div>
               {!taxiState.inTaxiVehicle && (
@@ -700,8 +765,8 @@ export const TaxiAndMapApp: React.FC<TaxiAndMapAppProps> = ({
                 {taxiState.activeOrder.fromName} → {taxiState.activeOrder.toName}
               </div>
               <div className="flex items-center justify-between pt-1">
-                <span className="text-xs font-mono-num text-emerald-200">
-                  Осталось: {taxiState.activeOrder.distM} м
+                <span className={`text-xs font-mono-num ${taxiState.activeOrder.timeLeft <= 12 ? 'text-red-300 font-bold' : 'text-emerald-200'}`}>
+                  {taxiState.activeOrder.distM} м · {taxiState.activeOrder.timeLeft}/{taxiState.activeOrder.timeLimit}с
                 </span>
                 <button
                   type="button"
@@ -734,11 +799,16 @@ export const TaxiAndMapApp: React.FC<TaxiAndMapAppProps> = ({
                   className="bg-zinc-900 border border-white/10 rounded-xl p-3 flex items-center justify-between gap-2"
                 >
                   <div className="min-w-0">
-                    <div className="text-xs font-bold text-white truncate">
-                      {ord.fromName} → {ord.toName}
+                    <div className="text-xs font-bold text-white truncate flex items-center gap-1.5">
+                      {ord.isExpress && (
+                        <span className="px-1.5 py-0.5 rounded bg-amber-400 text-zinc-950 text-[9px] font-black shrink-0">
+                          VIP
+                        </span>
+                      )}
+                      <span className="truncate">{ord.fromName} → {ord.toName}</span>
                     </div>
                     <div className="text-[11px] text-zinc-400 truncate mt-0.5">
-                      {ord.passengerName} · {ord.tierLabel} · {ord.distToPickupM} м
+                      {ord.passengerName} · {ord.tierLabel} · {ord.distToPickupM} м · {ord.timeLimit}с
                     </div>
                   </div>
                   <button
@@ -759,7 +829,7 @@ export const TaxiAndMapApp: React.FC<TaxiAndMapAppProps> = ({
       ) : mode === 'taxi' && taxiTab === 'bus' ? (
         <div className="flex-1 min-h-0 overflow-y-auto phone-scroll p-3 space-y-2.5">
           <div className="text-[11px] text-zinc-400">
-            Автобусы реально курсируют по маршрутам и останавливаются на остановках. Подойдите к автобусу, чтобы сесть внутрь!
+            Автобусы реально курсируют по маршрутам и останавливаются на остановках. Проезд — $6. Подойдите к автобусу, чтобы сесть внутрь!
           </div>
           {BUS_ROUTES.map((r) => (
             <div key={r.routeNum} className="bg-zinc-900 border border-white/10 rounded-2xl p-2.5 space-y-2">
@@ -901,7 +971,32 @@ export const TaxiAndMapApp: React.FC<TaxiAndMapAppProps> = ({
             )}
           </div>
 
-          <div className="p-3 border-t border-white/10 bg-zinc-900/95 shrink-0">
+          <div className="p-3 border-t border-white/10 bg-zinc-900/95 shrink-0 flex flex-col gap-2">
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  engineRef.current?.setGpsTarget(pin.x, pin.z, pinDistrict);
+                  setStatusMsg(`Маршрут построен: ${pinDistrict}`);
+                }}
+                className="flex-1 h-10 rounded-xl bg-fuchsia-600 hover:bg-fuchsia-500 text-white font-bold text-xs flex items-center justify-center gap-1.5 active:scale-[0.98]"
+              >
+                <MapPin className="w-4 h-4" />
+                <span>Метка GPS ({distanceM}м)</span>
+              </button>
+              {hud.waypoint && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    engineRef.current?.clearGpsWaypoint();
+                    setStatusMsg('Метка убрана');
+                  }}
+                  className="px-3 h-10 rounded-xl bg-zinc-800 border border-white/15 text-zinc-200 font-bold text-xs active:scale-[0.98]"
+                >
+                  Убрать
+                </button>
+              )}
+            </div>
             <button
               type="button"
               disabled={taxiState?.clientRideStage !== undefined && taxiState.clientRideStage !== 'idle'}

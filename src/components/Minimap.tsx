@@ -1,9 +1,11 @@
 import { memo, useEffect, useRef } from 'react';
 import { HudSnapshot } from '../game/types';
 import { ROAD_SEGMENTS } from '../game/world';
+import { drawMapServiceIcon } from './mapIcons';
 
 interface MinimapProps {
   hud: HudSnapshot;
+  onOpenMap?: () => void;
 }
 
 function drawBadge(
@@ -33,7 +35,7 @@ function drawBadge(
   }
 }
 
-export const Minimap = memo(function Minimap({ hud }: MinimapProps) {
+export const Minimap = memo(function Minimap({ hud, onOpenMap }: MinimapProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   useEffect(() => {
@@ -150,6 +152,26 @@ export const Minimap = memo(function Minimap({ hud }: MinimapProps) {
       }
     }
 
+    // Active GPS road-following navigation route polyline (waypoint / taxi order / mission / story)
+    if (hud.gpsRoute && hud.gpsRoute.length >= 2) {
+      const routeColor = hud.gpsTarget?.color ?? '#38bdf8';
+      ctx.save();
+      ctx.lineJoin = 'round';
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      hud.gpsRoute.forEach((p, idx) => {
+        if (idx === 0) ctx.moveTo(p.x * scale, p.z * scale);
+        else ctx.lineTo(p.x * scale, p.z * scale);
+      });
+      ctx.strokeStyle = 'rgba(9,9,11,0.85)';
+      ctx.lineWidth = 7.2;
+      ctx.stroke();
+      ctx.strokeStyle = routeColor;
+      ctx.lineWidth = 4.2;
+      ctx.stroke();
+      ctx.restore();
+    }
+
     // Helper: draw world blip upright relative to player screen rotation
     const drawUpright = (wx: number, wz: number, drawFn: (x: number, y: number) => void) => {
       ctx.save();
@@ -179,7 +201,7 @@ export const Minimap = memo(function Minimap({ hud }: MinimapProps) {
         ctx.stroke();
       } else if (b.type === 'boat') {
         drawUpright(b.x, b.z, () => {
-          drawBadge(ctx, 0, 0, 8.5, '#06b6d4', '#cffafe', 'Л', '#083344');
+          drawMapServiceIcon(ctx, 0, 0, 8.5, 'boat');
         });
       } else if (b.type === 'pickup') {
         drawUpright(b.x, b.z, () => {
@@ -188,39 +210,64 @@ export const Minimap = memo(function Minimap({ hud }: MinimapProps) {
       }
     }
 
-    // 2. Clear, distinct labeled shop/service & mission markers
+    // 2. Crisp vector icons for shops/barbershops/services & bold letters for missions/tasks
     for (const b of hud.blips) {
       if (b.type === 'clothing') {
         drawUpright(b.x, b.z, () => {
-          drawBadge(ctx, 0, 0, 10, '#9333ea', '#f3e8ff', 'О');
+          drawMapServiceIcon(ctx, 0, 0, 10, 'clothing');
         });
       } else if (b.type === 'barber') {
         drawUpright(b.x, b.z, () => {
-          drawBadge(ctx, 0, 0, 10, '#0891b2', '#cffafe', 'Б');
+          drawMapServiceIcon(ctx, 0, 0, 10, 'barber');
         });
       } else if (b.type === 'weapons') {
         drawUpright(b.x, b.z, () => {
-          drawBadge(ctx, 0, 0, 10, '#ea580c', '#ffedd5', 'Г');
+          drawMapServiceIcon(ctx, 0, 0, 10, 'weapons');
         });
       } else if (b.type === 'food') {
         drawUpright(b.x, b.z, () => {
-          drawBadge(ctx, 0, 0, 9.5, '#16a34a', '#dcfce7', 'Е');
+          drawMapServiceIcon(ctx, 0, 0, 9.5, 'food');
         });
       } else if (b.type === 'pharmacy') {
         drawUpright(b.x, b.z, () => {
-          drawBadge(ctx, 0, 0, 10, '#e11d48', '#ffe4e6', '+');
+          drawMapServiceIcon(ctx, 0, 0, 10, 'pharmacy');
         });
       } else if (b.type === 'dealer') {
         drawUpright(b.x, b.z, () => {
-          drawBadge(ctx, 0, 0, 10, '#0284c7', '#e0f2fe', 'М');
+          drawMapServiceIcon(ctx, 0, 0, 10, 'dealer');
+        });
+      } else if (b.type === 'gym') {
+        drawUpright(b.x, b.z, () => {
+          drawMapServiceIcon(ctx, 0, 0, 10, 'gym');
+        });
+      } else if (b.type === 'grocery') {
+        drawUpright(b.x, b.z, () => {
+          drawMapServiceIcon(ctx, 0, 0, 9.5, 'grocery');
+        });
+      } else if (b.type === 'gas') {
+        drawUpright(b.x, b.z, () => {
+          drawMapServiceIcon(ctx, 0, 0, 10, 'gas');
+        });
+      } else if (b.type === 'hospital') {
+        drawUpright(b.x, b.z, () => {
+          drawMapServiceIcon(ctx, 0, 0, 10.5, 'hospital');
+        });
+      } else if (b.type === 'waypoint') {
+        drawUpright(b.x, b.z, () => {
+          ctx.strokeStyle = 'rgba(232,121,249,0.85)';
+          ctx.lineWidth = 2.6;
+          ctx.beginPath();
+          ctx.arc(0, 0, 13.5, 0, Math.PI * 2);
+          ctx.stroke();
+          drawBadge(ctx, 0, 0, 10.5, '#d946ef', '#fdf4ff', '★');
         });
       } else if (b.type === 'taxiDepot') {
         drawUpright(b.x, b.z, () => {
-          drawBadge(ctx, 0, 0, 10.5, '#facc15', '#18181b', 'Т', '#18181b');
+          drawMapServiceIcon(ctx, 0, 0, 10.5, 'taxiDepot');
         });
       } else if (b.type === 'bus') {
         drawUpright(b.x, b.z, () => {
-          drawBadge(ctx, 0, 0, 9.5, '#0284c7', '#e0f2fe', 'А');
+          drawMapServiceIcon(ctx, 0, 0, 9.5, 'bus');
         });
       } else if (b.type === 'taxiOrder') {
         drawUpright(b.x, b.z, () => {
@@ -233,7 +280,7 @@ export const Minimap = memo(function Minimap({ hud }: MinimapProps) {
         });
       } else if (b.type === 'passive') {
         drawUpright(b.x, b.z, () => {
-          drawBadge(ctx, 0, 0, 9.5, '#f59e0b', '#451a03', '?', '#18181b');
+          drawBadge(ctx, 0, 0, 10, '#f59e0b', '#451a03', 'З', '#18181b');
         });
       } else if (b.type === 'enemy') {
         drawUpright(b.x, b.z, () => {
@@ -262,7 +309,7 @@ export const Minimap = memo(function Minimap({ hud }: MinimapProps) {
         });
       } else if (b.type === 'mission') {
         drawUpright(b.x, b.z, () => {
-          drawBadge(ctx, 0, 0, 11.5, '#ef4444', '#fef08a', '!');
+          drawBadge(ctx, 0, 0, 11.5, '#ef4444', '#fef08a', 'М');
         });
       } else if (b.type === 'story') {
         drawUpright(b.x, b.z, () => {
@@ -286,21 +333,23 @@ export const Minimap = memo(function Minimap({ hud }: MinimapProps) {
 
     ctx.restore();
 
-    // Edge-clamped pointer badge for active Taxi Order, Story or Mission if outside radar view
+    // Edge-clamped pointer badge for active Taxi Order, Waypoint, Story or Mission if outside radar view
     const taxiOrder = hud.taxiState?.activeOrder;
     const activeTarget = taxiOrder
       ? {
           x: taxiOrder.stage === 'to_pickup' ? taxiOrder.pickupX : taxiOrder.dropoffX,
           z: taxiOrder.stage === 'to_pickup' ? taxiOrder.pickupZ : taxiOrder.dropoffZ,
-          bg: '#16a34a',
+          bg: taxiOrder.isExpress ? '#f59e0b' : '#16a34a',
           border: '#fef08a',
           glyph: 'К',
           gc: '#ffffff',
         }
+      : hud.waypoint
+      ? { x: hud.waypoint.x, z: hud.waypoint.z, bg: '#d946ef', border: '#fdf4ff', glyph: '★', gc: '#ffffff' }
       : hud.story && hud.story.started && hud.story.chapter > 0 && hud.story.chapter < 6
       ? { x: hud.story.targetX, z: hud.story.targetZ, bg: '#06b6d4', border: '#ecfeff', glyph: 'С', gc: '#083344' }
       : hud.mission
-      ? { x: hud.mission.targetX, z: hud.mission.targetZ, bg: '#ef4444', border: '#fef08a', glyph: '!', gc: '#ffffff' }
+      ? { x: hud.mission.targetX, z: hud.mission.targetZ, bg: '#ef4444', border: '#fef08a', glyph: 'М', gc: '#ffffff' }
       : null;
     if (activeTarget) {
       const dx = activeTarget.x - hud.playerX;
@@ -346,8 +395,14 @@ export const Minimap = memo(function Minimap({ hud }: MinimapProps) {
   }, [hud]);
 
   return (
-    <div className="relative w-[84px] h-[84px] lg:w-[116px] lg:h-[116px] rounded-full bg-zinc-950/90 shadow-xl overflow-hidden shrink-0">
+    <button
+      type="button"
+      onClick={onOpenMap}
+      title="Открыть карту и навигатор (M)"
+      aria-label="Открыть карту и навигатор"
+      className="pointer-events-auto relative w-[84px] h-[84px] lg:w-[116px] lg:h-[116px] rounded-full bg-zinc-950/90 shadow-xl overflow-hidden shrink-0 active:scale-95 transition-transform"
+    >
       <canvas ref={canvasRef} width={448} height={448} className="w-full h-full block" />
-    </div>
+    </button>
   );
 });

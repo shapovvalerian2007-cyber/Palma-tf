@@ -1,12 +1,15 @@
 import {
+  ArrowDown,
   ArrowLeft,
   ArrowRight,
   ArrowUp,
   Car,
   Crosshair,
   Footprints,
+  Fuel,
   LogOut,
   RotateCcw,
+  RotateCw,
   ShieldAlert,
   Target,
   Volume2,
@@ -266,13 +269,28 @@ export const TouchControls = React.memo(function TouchControls({ engineRef, hud,
         {hud.inVehicle ? (
           <>
             <div className="flex items-center gap-1.5 sm:gap-2 pointer-events-none">
-              <div className="px-2.5 py-1 rounded-xl bg-zinc-950/80 border border-white/15 flex flex-col gap-0.5 pointer-events-none">
-                <div className="flex items-baseline gap-1">
-                  <span className="font-display text-lg sm:text-2xl font-bold text-amber-400 font-mono-num leading-none">
-                    {hud.speedKmh}
-                  </span>
-                  <span className="text-[10px] sm:text-[11px] font-semibold text-zinc-300">КМ/Ч</span>
+              <div className="px-2.5 py-1.5 rounded-xl bg-zinc-950/85 border border-white/15 flex flex-col gap-1 pointer-events-none min-w-[96px]">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-baseline gap-1">
+                    <span className="font-display text-lg sm:text-2xl font-bold text-amber-400 font-mono-num leading-none">
+                      {hud.speedKmh}
+                    </span>
+                    <span className="text-[10px] sm:text-[11px] font-semibold text-zinc-300">КМ/Ч</span>
+                  </div>
+                  {hud.flatTires && hud.flatTires.some((ok) => !ok) && (
+                    <div className="grid grid-cols-2 gap-0.5" title="Состояние колёс (красное = прокол)">
+                      {hud.flatTires.map((ok, idx) => (
+                        <span
+                          key={idx}
+                          className={`w-1.5 h-2 rounded-[1px] ${
+                            ok ? 'bg-zinc-500' : 'bg-red-500 animate-pulse'
+                          }`}
+                        />
+                      ))}
+                    </div>
+                  )}
                 </div>
+
                 <div className="w-full h-1 bg-zinc-800 rounded-full overflow-hidden">
                   <div
                     className={`h-full transition-all duration-150 ${
@@ -285,9 +303,96 @@ export const TouchControls = React.memo(function TouchControls({ engineRef, hud,
                     style={{ width: `${Math.max(0, Math.min(100, hud.vehicleHp))}%` }}
                   />
                 </div>
+
+                {typeof hud.fuelMaxLiters === 'number' && hud.fuelMaxLiters > 0 && (
+                  <div className="flex flex-col gap-0.5">
+                    <div className="flex items-center justify-between gap-1.5 text-[9px] sm:text-[10px] font-mono-num leading-none">
+                      <span
+                        className={`flex items-center gap-0.5 font-bold ${
+                          hud.engineStalled
+                            ? 'text-red-400 animate-pulse'
+                            : hud.fuelLeaking
+                            ? 'text-orange-400 animate-pulse'
+                            : (hud.fuelPct ?? 100) <= 18
+                            ? 'text-amber-400'
+                            : 'text-zinc-300'
+                        }`}
+                      >
+                        <Fuel className="w-2.5 h-2.5 shrink-0" />
+                        <span>
+                          {hud.engineStalled
+                            ? 'НЕТ ТОПЛ.'
+                            : hud.fuelLeaking
+                            ? 'ТЕЧЬ!'
+                            : `${hud.fuelLiters ?? 0}л`}
+                        </span>
+                      </span>
+                      <span className="text-zinc-400">{hud.fuelPct ?? 100}%</span>
+                    </div>
+                    <div className="w-full h-1 bg-zinc-800 rounded-full overflow-hidden">
+                      <div
+                        className={`h-full transition-all duration-150 ${
+                          hud.fuelLeaking
+                            ? 'bg-orange-500 animate-pulse'
+                            : (hud.fuelPct ?? 100) > 28
+                            ? 'bg-amber-400'
+                            : 'bg-red-500 animate-pulse'
+                        }`}
+                        style={{ width: `${Math.max(0, Math.min(100, hud.fuelPct ?? 100))}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {hud.flatTires && hud.flatTires.some((ok) => !ok) && (
+                  <div className="px-1.5 py-0.5 rounded-md text-[9px] sm:text-[10px] font-bold tracking-wide text-center bg-red-950/90 text-red-300 border border-red-500/50">
+                    ПРОКОЛ ШИН
+                  </div>
+                )}
+
+                {hud.vehicleSurface && hud.vehicleSurface !== 'dry' && (
+                  <div
+                    className={`px-1.5 py-0.5 rounded-md text-[9px] sm:text-[10px] font-bold tracking-wide text-center ${
+                      hud.vehicleSurface === 'puddle' && hud.speedKmh > 46
+                        ? 'bg-sky-500/90 text-zinc-950 animate-pulse'
+                        : hud.vehicleSurface === 'puddle'
+                        ? 'bg-sky-900/80 text-sky-200'
+                        : hud.vehicleSurface === 'mud'
+                        ? 'bg-amber-950/90 text-amber-300 border border-amber-700/60'
+                        : hud.vehicleSurface === 'wet'
+                        ? 'bg-slate-800/90 text-sky-300'
+                        : 'bg-stone-800/90 text-stone-200'
+                    }`}
+                  >
+                    {hud.vehicleSurface === 'puddle' && hud.speedKmh > 46
+                      ? 'АКВАПЛАН!'
+                      : hud.vehicleSurface === 'puddle'
+                      ? 'Лужа'
+                      : hud.vehicleSurface === 'mud'
+                      ? 'Жидкая грязь'
+                      : hud.vehicleSurface === 'wet'
+                      ? 'Мокрый асфальт'
+                      : 'Бездорожье'}
+                  </div>
+                )}
               </div>
 
-              {!isPassenger && (
+              {!isPassenger && hud.isVehicleFlipped && hud.vehicleName !== 'Скейтборд' && (
+                <button
+                  type="button"
+                  aria-label="Перевернуть машину"
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    engineRef.current?.flipCurrentVehicle();
+                  }}
+                  className="pointer-events-auto touch-none h-12 px-3.5 rounded-xl bg-amber-500 border-2 border-amber-200 text-zinc-950 flex items-center gap-1.5 text-xs sm:text-sm font-black shadow-lg active:scale-95"
+                >
+                  <RotateCw className="w-4 h-4 sm:w-5 sm:h-5" />
+                  <span>Перевернуть</span>
+                </button>
+              )}
+
+              {!isPassenger && hud.vehicleName !== 'Скейтборд' && (
                 <button
                   type="button"
                   aria-label="Сигнал"
@@ -304,6 +409,23 @@ export const TouchControls = React.memo(function TouchControls({ engineRef, hud,
                 </button>
               )}
 
+              {hud.vehicleName === 'Скейтборд' && (
+                <button
+                  type="button"
+                  aria-label="Олли (прыжок)"
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    engineRef.current?.setInput({ jump: true });
+                  }}
+                  onPointerUp={() => engineRef.current?.setInput({ jump: false })}
+                  onPointerCancel={() => engineRef.current?.setInput({ jump: false })}
+                  className="pointer-events-auto touch-none h-12 px-4 rounded-xl bg-cyan-500/95 border-2 border-cyan-200 text-zinc-950 font-black text-xs sm:text-sm flex items-center gap-1.5 shadow-lg active:scale-95"
+                >
+                  <ArrowUp className="w-4 h-4" />
+                  <span>Олли</span>
+                </button>
+              )}
+
               <button
                 type="button"
                 aria-label="Выйти из машины"
@@ -314,7 +436,13 @@ export const TouchControls = React.memo(function TouchControls({ engineRef, hud,
                 className="pointer-events-auto touch-none h-12 px-3.5 sm:px-4 rounded-xl bg-zinc-950/90 border border-amber-400/55 text-amber-300 flex items-center gap-1.5 text-xs sm:text-sm font-bold active:scale-95"
               >
                 <LogOut className="w-4 h-4 sm:w-5 sm:h-5" />
-                <span>{hud.passengerMode === 'bus' ? 'Выйти на остановке' : 'Выйти'}</span>
+                <span>
+                  {hud.passengerMode === 'bus'
+                    ? 'Выйти на остановке'
+                    : hud.vehicleName === 'Скейтборд'
+                    ? 'Слезать'
+                    : 'Выйти'}
+                </span>
               </button>
             </div>
 
@@ -423,7 +551,7 @@ export const TouchControls = React.memo(function TouchControls({ engineRef, hud,
                   className="pointer-events-auto touch-none h-12 px-4 sm:px-5 rounded-xl bg-sky-500 text-white border-2 border-sky-200 font-bold text-xs sm:text-sm flex items-center gap-2 shadow-lg active:scale-95"
                 >
                   <Car className="w-4 h-4 sm:w-5 sm:h-5" />
-                  <span>Автобус №{hud.nearBus.routeNum}</span>
+                  <span>Автобус №{hud.nearBus.routeNum} · $6</span>
                 </button>
                 <button
                   type="button"
@@ -466,17 +594,53 @@ export const TouchControls = React.memo(function TouchControls({ engineRef, hud,
                   engineRef.current?.setInput({ sprint: false });
                 }}
                 onPointerCancel={() => engineRef.current?.setInput({ sprint: false })}
-                className="pointer-events-auto touch-none w-[54px] h-[54px] sm:w-[60px] sm:h-[60px] rounded-full bg-zinc-950/75 border-2 border-white/25 text-zinc-100 flex items-center justify-center active:scale-95"
+                className={`pointer-events-auto touch-none w-[54px] h-[54px] sm:w-[60px] sm:h-[60px] rounded-full border-2 flex items-center justify-center active:scale-95 transition-colors ${
+                  hud.staminaExhausted
+                    ? 'bg-red-950/85 border-red-400/70 text-red-300'
+                    : hud.isSprinting
+                    ? 'bg-emerald-500 border-emerald-200 text-zinc-950'
+                    : 'bg-zinc-950/75 border-emerald-400/45 text-emerald-400'
+                }`}
               >
-                <Footprints className="w-6 h-6 text-emerald-400" />
+                <Footprints className="w-6 h-6" />
               </button>
+
+              {hud.isSwimming && (
+                <button
+                  type="button"
+                  aria-label="Нырнуть под воду"
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                    engineRef.current?.setInput({ dive: true });
+                  }}
+                  onPointerUp={(e) => {
+                    e.stopPropagation();
+                    engineRef.current?.setInput({ dive: false });
+                  }}
+                  onPointerCancel={() => engineRef.current?.setInput({ dive: false })}
+                  className={`pointer-events-auto touch-none w-[54px] h-[54px] sm:w-[60px] sm:h-[60px] rounded-full border-2 flex items-center justify-center active:scale-95 ${
+                    hud.isUnderwater
+                      ? 'bg-cyan-500 border-cyan-200 text-zinc-950'
+                      : 'bg-sky-950/85 border-sky-400/70 text-sky-300'
+                  }`}
+                >
+                  <ArrowDown className="w-6 h-6" />
+                </button>
+              )}
 
               <button
                 type="button"
-                aria-label="Прыжок"
+                aria-label={hud.isSwimming ? 'Всплыть' : 'Прыжок'}
                 onPointerDown={(e) => {
                   e.stopPropagation();
                   engineRef.current?.setInput({ jump: true });
+                }}
+                onPointerUp={() => {
+                  if (hud.isSwimming) engineRef.current?.setInput({ jump: false });
+                }}
+                onPointerCancel={() => {
+                  if (hud.isSwimming) engineRef.current?.setInput({ jump: false });
                 }}
                 className="pointer-events-auto touch-none w-[58px] h-[58px] sm:w-[64px] sm:h-[64px] rounded-full bg-zinc-950/75 border-2 border-white/25 text-zinc-100 flex items-center justify-center active:scale-95"
               >

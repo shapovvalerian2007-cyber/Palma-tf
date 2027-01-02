@@ -21,7 +21,8 @@ export type VehicleKind =
   | 'speedboat'
   | 'motorboat'
   | 'jetski'
-  | 'ambulance';
+  | 'ambulance'
+  | 'skateboard';
 
 export interface GraphicsSettings {
   preset: GraphicsPreset;
@@ -166,9 +167,10 @@ export interface InputState {
   handbrake: boolean;
   nitro: boolean;
   horn: boolean;
+  dive: boolean;
 }
 
-export type ShopType = 'clothing' | 'barber' | 'weapons' | 'food' | 'pharmacy' | 'dealer';
+export type ShopType = 'clothing' | 'barber' | 'weapons' | 'food' | 'pharmacy' | 'dealer' | 'gym' | 'grocery';
 
 export interface MinimapBlip {
   x: number;
@@ -188,6 +190,11 @@ export interface MinimapBlip {
     | 'food'
     | 'pharmacy'
     | 'dealer'
+    | 'gym'
+    | 'grocery'
+    | 'gas'
+    | 'hospital'
+    | 'waypoint'
     | 'boat'
     | 'story'
     | 'passive'
@@ -284,6 +291,27 @@ export const PHARMACY_SHOP_CATALOG: PharmacyShopItem[] = [
   { id: 'firstaid_pro', name: 'Полный мед-набор', desc: '100% здоровья и 100% брони', price: 240, heal: 100, armorGain: 100 },
 ];
 
+export type GroceryShopItemId = 'water' | 'sandwich' | 'chocolate' | 'hot_lunch' | 'fuel_can' | 'tire_kit';
+
+export interface GroceryShopItem {
+  id: GroceryShopItemId;
+  name: string;
+  desc: string;
+  price: number;
+  heal: number;
+  fuelAdd?: number;
+  repairTire?: boolean;
+}
+
+export const GROCERY_SHOP_CATALOG: GroceryShopItem[] = [
+  { id: 'water', name: 'Минеральная вода', desc: '+15 здоровья и свежесть', price: 12, heal: 15 },
+  { id: 'sandwich', name: 'Свежий сэндвич', desc: '+35 здоровья', price: 28, heal: 35 },
+  { id: 'chocolate', name: 'Энерго-батончик', desc: '+25 здоровья и бодрость', price: 22, heal: 25 },
+  { id: 'hot_lunch', name: 'Набор продуктов', desc: '+75 здоровья', price: 65, heal: 75 },
+  { id: 'fuel_can', name: 'Канистра АИ-95 (25л)', desc: 'Заправляет ближайшую машину', price: 55, heal: 0, fuelAdd: 25 },
+  { id: 'tire_kit', name: 'Ремкомплект шин', desc: 'Латает пробитые колёса и бак', price: 75, heal: 0, repairTire: true },
+];
+
 export type DealerShopItemId = 'sedan' | 'muscle' | 'sports' | 'suv' | 'repair_all';
 
 export interface DealerShopItem {
@@ -301,6 +329,71 @@ export const DEALER_SHOP_CATALOG: DealerShopItem[] = [
   { id: 'sports', name: 'Спорткар GT', desc: 'Максимальная скорость на шоссе', price: 1200, kind: 'sports' },
   { id: 'repair_all', name: 'Экспресс-ремонт', desc: 'Починить ближайшую вашу машину', price: 120 },
 ];
+
+export type GymItemId = 'stamina_jog' | 'stamina_cardio' | 'strength_barbell' | 'strength_heavy' | 'combo_pro';
+
+export interface GymItem {
+  id: GymItemId;
+  name: string;
+  desc: string;
+  price: number;
+  staminaXp: number;
+  strengthXp: number;
+}
+
+export const GYM_CATALOG: GymItem[] = [
+  { id: 'stamina_jog', name: 'Беговая дорожка', desc: '+45 опыта к выносливости', price: 45, staminaXp: 45, strengthXp: 0 },
+  { id: 'stamina_cardio', name: 'Интенсив-кардио', desc: '+100 опыта к выносливости', price: 95, staminaXp: 100, strengthXp: 0 },
+  { id: 'strength_barbell', name: 'Жим штанги', desc: '+45 опыта к силе и урону', price: 55, staminaXp: 0, strengthXp: 45 },
+  { id: 'strength_heavy', name: 'Тяжёлый пауэрлифтинг', desc: '+100 опыта к силе и урону', price: 115, staminaXp: 0, strengthXp: 100 },
+  { id: 'combo_pro', name: 'Кроссфит с тренером', desc: '+75 выносливости и +75 силы', price: 150, staminaXp: 75, strengthXp: 75 },
+];
+
+export interface PlayerStatsState {
+  staminaLevel: number; // 1..10
+  staminaXp: number;
+  strengthLevel: number; // 1..10
+  strengthXp: number;
+  oxygenLevel: number; // 1..10
+  oxygenXp: number;
+}
+
+const STATS_STORAGE_KEY = 'lospalma_stats_v1';
+
+export const DEFAULT_PLAYER_STATS: PlayerStatsState = {
+  staminaLevel: 1,
+  staminaXp: 0,
+  strengthLevel: 1,
+  strengthXp: 0,
+  oxygenLevel: 1,
+  oxygenXp: 0,
+};
+
+export function loadPlayerStats(): PlayerStatsState {
+  try {
+    const raw = localStorage.getItem(STATS_STORAGE_KEY);
+    if (!raw) return DEFAULT_PLAYER_STATS;
+    const p = JSON.parse(raw) as Partial<PlayerStatsState>;
+    return {
+      staminaLevel: Math.max(1, Math.min(10, Math.floor(p.staminaLevel ?? 1))),
+      staminaXp: Math.max(0, Number(p.staminaXp ?? 0)),
+      strengthLevel: Math.max(1, Math.min(10, Math.floor(p.strengthLevel ?? 1))),
+      strengthXp: Math.max(0, Number(p.strengthXp ?? 0)),
+      oxygenLevel: Math.max(1, Math.min(10, Math.floor(p.oxygenLevel ?? 1))),
+      oxygenXp: Math.max(0, Number(p.oxygenXp ?? 0)),
+    };
+  } catch {
+    return DEFAULT_PLAYER_STATS;
+  }
+}
+
+export function savePlayerStats(stats: PlayerStatsState): void {
+  try {
+    localStorage.setItem(STATS_STORAGE_KEY, JSON.stringify(stats));
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 export const OUTFIT_CATALOG: OutfitItem[] = [
   { id: 'default', name: 'Классика (Фото)', desc: 'Тёмно-синий пуловер с нашивкой США', price: 0, swatch: '#0f172a' },
@@ -393,6 +486,8 @@ export interface MissionSnapshot {
   totalSteps: number;
 }
 
+export type SurfaceKind = 'dry' | 'wet' | 'puddle' | 'mud' | 'dirt';
+
 export interface HudSnapshot {
   health: number;
   armor: number;
@@ -424,6 +519,27 @@ export interface HudSnapshot {
   aimTargetHostile: boolean;
   isDancing: boolean;
   isSwimming?: boolean;
+  isUnderwater?: boolean;
+  isSprinting?: boolean;
+  stamina?: number; // 0..100
+  staminaExhausted?: boolean;
+  oxygen?: number; // 0..100
+  playerStats?: PlayerStatsState;
+  vehicleSinking?: boolean;
+  isVehicleFlipped?: boolean;
+  vehicleSurface?: SurfaceKind;
+  fuelPct?: number; // 0..100
+  fuelLiters?: number;
+  fuelMaxLiters?: number;
+  fuelLeaking?: boolean;
+  engineStalled?: boolean;
+  flatTires?: [boolean, boolean, boolean, boolean]; // FL, FR, RL, RR (true = intact, false = punctured)
+  nearGasPump?: { stationName: string; fillCost: number; needsPatch: boolean } | null;
+  robbableTarget?: { name: string; active: boolean; progress: number; rewardEstimate: number; cooldownLeft: number } | null;
+  nearHospital?: { name: string; healCost: number } | null;
+  waypoint?: { x: number; z: number; label: string } | null;
+  gpsRoute?: { x: number; z: number }[];
+  gpsTarget?: { x: number; z: number; distance: number; color: string; label: string } | null;
   mission: MissionSnapshot | null;
   completedMissions: number[];
   voiceSubtitle: string | null;
@@ -452,6 +568,8 @@ export interface HudSnapshot {
     driverEarnedToday: number;
     driverCompletedTrips: number;
     driverRating: number;
+    streak: number;
+    multiplier: number;
     activeOrder: {
       id: string;
       passengerName: string;
@@ -465,6 +583,9 @@ export interface HudSnapshot {
       fare: number;
       stage: 'to_pickup' | 'to_dropoff';
       distM: number;
+      timeLeft: number;
+      timeLimit: number;
+      isExpress: boolean;
     } | null;
     availableOrders: Array<{
       id: string;
@@ -479,6 +600,8 @@ export interface HudSnapshot {
       fare: number;
       distToPickupM: number;
       tripDistM: number;
+      isExpress: boolean;
+      timeLimit: number;
     }>;
   };
   radio?: import('./radioService').RadioStateSnapshot;

@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { createSignTexture, ProceduralTextures } from './textures';
-import { ShopType } from './types';
+import { ShopType, SurfaceKind } from './types';
 
 export interface BoxCollider {
   minX: number;
@@ -50,6 +50,7 @@ export interface StuntRamp {
   length: number;
   height: number;
   yaw: number;
+  baseY: number;
 }
 
 export interface LampPost {
@@ -75,11 +76,37 @@ export interface TrafficSignalMaterials {
   ewGreen: THREE.MeshStandardMaterial;
 }
 
+export interface WorldPuddle {
+  x: number;
+  z: number;
+  radius: number;
+  isMud: boolean;
+}
+
+export interface HospitalSite {
+  name: string;
+  x: number;
+  z: number;
+  entranceX: number;
+  entranceZ: number;
+}
+
+export interface GasStationSite {
+  name: string;
+  x: number;
+  z: number;
+  kioskX: number;
+  kioskZ: number;
+  pumps: { x: number; z: number }[];
+}
+
 export interface WorldData {
   group: THREE.Group;
   detailGroup: THREE.Group;
   colliders: BoxCollider[];
   buildings: EnterableBuilding[];
+  hospitals: HospitalSite[];
+  gasStations: GasStationSite[];
   shopBeacons: THREE.Object3D[];
   ramps: StuntRamp[];
   lampPosts: LampPost[];
@@ -104,9 +131,14 @@ export interface WorldData {
   factorySmokePuffs: { mesh: THREE.Mesh; baseX: number; baseY: number; baseZ: number; phase: number }[];
   mountains: { x: number; z: number; r: number; h: number }[];
   roadMats: THREE.MeshStandardMaterial[];
+  dirtRoadMat: THREE.MeshStandardMaterial;
+  worldPuddles: WorldPuddle[];
   districtAt: (x: number, z: number) => string;
   zoneProfileAt: (x: number, z: number) => ZoneProfile;
+  terrainHeightAt: (x: number, z: number) => number;
   groundHeightAt: (x: number, z: number, currentY?: number) => number;
+  getSurfaceAt: (x: number, z: number, wetness: number) => { surface: SurfaceKind; puddleDepth: number; onDirt: boolean };
+  updateWeatherVisuals: (wetness: number) => void;
   isDeepWater: (x: number, z: number) => boolean;
   getWaterSurfaceY: (x: number, z: number, time: number) => number;
   getStuntRampProgress: (x: number, z: number) => number | null;
@@ -178,6 +210,19 @@ export const ROAD_SEGMENTS: RoadSegment[] = [
   // === VILLAGE DIRT COUNTRY LANES (West Peninsula: "Тихие Пруды") ===
   { axis: 'x', coord: 440, start: -880, end: -320, width: 12, sidewalk: 0, kind: 'dirt' },
   { axis: 'x', coord: 620, start: -880, end: -320, width: 12, sidewalk: 0, kind: 'dirt' },
+
+  // === OUTER COUNTRYSIDE OFF-ROAD DIRT TRAILS (Deep Forest & Rolling Meadows Loop) ===
+  { axis: 'x', coord: -1080, start: -1280, end: 880, width: 11, sidewalk: 0, kind: 'dirt' },
+  { axis: 'z', coord: -1280, start: -1080, end: 1120, width: 11, sidewalk: 0, kind: 'dirt' },
+  { axis: 'x', coord: 1120, start: -1280, end: 880, width: 11, sidewalk: 0, kind: 'dirt' },
+  { axis: 'x', coord: -560, start: -1280, end: -880, width: 10, sidewalk: 0, kind: 'dirt' },
+  { axis: 'x', coord: 120, start: -1280, end: -880, width: 10, sidewalk: 0, kind: 'dirt' },
+  { axis: 'x', coord: 840, start: -1280, end: -880, width: 10, sidewalk: 0, kind: 'dirt' },
+  { axis: 'z', coord: -880, start: -1080, end: -840, width: 11, sidewalk: 0, kind: 'dirt' },
+  { axis: 'z', coord: 880, start: -1080, end: -840, width: 11, sidewalk: 0, kind: 'dirt' },
+  { axis: 'z', coord: -320, start: 840, end: 1120, width: 11, sidewalk: 0, kind: 'dirt' },
+  { axis: 'z', coord: 560, start: 840, end: 1120, width: 11, sidewalk: 0, kind: 'dirt' },
+  { axis: 'z', coord: 880, start: 840, end: 1120, width: 11, sidewalk: 0, kind: 'dirt' },
 
   // === LONG EXPRESSWAY HIGHWAY TO FAR-AWAY FACTORY DISTRICT (East Strait x=880 -> 1860!) ===
   { axis: 'x', coord: -120, start: 880, end: 1820, width: 22, sidewalk: 0, kind: 'highway' },
@@ -529,6 +574,8 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
 
   const colliders: BoxCollider[] = [];
   const buildings: EnterableBuilding[] = [];
+  const hospitals: HospitalSite[] = [];
+  const gasStations: GasStationSite[] = [];
   const shopBeacons: THREE.Object3D[] = [];
   const ramps: StuntRamp[] = [];
 
@@ -617,56 +664,318 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
     transparent: true,
     depthWrite: true,
   });
-  const oceanMesh = new THREE.Mesh(new THREE.PlaneGeometry(7600, 7600, 110, 110), oceanMat);
+  const oceanMesh = new THREE.Mesh(new THREE.PlaneGeometry(9600, 9600, 118, 118), oceanMat);
   oceanMesh.rotation.x = -Math.PI / 2;
-  oceanMesh.position.set(320, -0.5, 0);
+  oceanMesh.position.set(220, -0.5, 0);
   group.add(oceanMesh);
   const factorySmokePuffs: { mesh: THREE.Mesh; baseX: number; baseY: number; baseZ: number; phase: number }[] = [];
 
-  // Island Sandy Coastline Plates shaped cleanly around the Southern Cove Bay (x: -162..282, z: 198..362)
-  const sandMat = new THREE.MeshStandardMaterial({ map: textures.sand, roughness: 0.94 });
-  const outerGroundMat = new THREE.MeshStandardMaterial({
-    color: 0x4f6045,
-    roughness: 0.95,
-    metalness: 0.0,
-  });
-  let plateIdx = 0;
-  const addLandPlate = (px: number, pz: number, pw: number, pd: number, inset = 36) => {
-    const step = plateIdx++ * 0.012;
-    const sandPlate = new THREE.Mesh(new THREE.BoxGeometry(pw, 0.36, pd), sandMat);
-    sandPlate.position.set(px, -0.3 + step, pz);
-    sandPlate.receiveShadow = true;
-    const meadow = new THREE.Mesh(
-      new THREE.BoxGeometry(Math.max(10, pw - inset), 0.12, Math.max(10, pd - inset)),
-      outerGroundMat
-    );
-    meadow.position.set(px, -0.09 + step, pz);
-    meadow.receiveShadow = true;
-    group.add(sandPlate, meadow);
+  // === PRE-BAKED CONTINUOUS UNDULATING TERRAIN HEIGHTMAP ===
+  // Combines gentle occasional city elevation with stronger countryside/off-road hills,
+  // cross-leveled road corridors & flat building/landmark pads so zero structures ever float!
+  const HM_MIN_X = -1560;
+  const HM_MAX_X = 1320;
+  const HM_MIN_Z = -1480;
+  const HM_MAX_Z = 1480;
+  const HM_NX = 240;
+  const HM_NZ = 240;
+  const HM_DX = (HM_MAX_X - HM_MIN_X) / (HM_NX - 1);
+  const HM_DZ = (HM_MAX_Z - HM_MIN_Z) / (HM_NZ - 1);
+  const heightGrid = new Float32Array(HM_NX * HM_NZ);
+
+  const smoothstep01 = (t: number) => {
+    const c = Math.max(0, Math.min(1, t));
+    return c * c * (3 - 2 * c);
   };
 
-  // North/Center Main Island Plateau (-1180..1180 X, -1120..202 Z)
-  addLandPlate(0, -459, 2360, 1322, 46);
-  // West Peninsula: Villages, Farms & Coastal Ring (-1180..-155 X, 202..1120 Z)
-  addLandPlate(-667.5, 661, 1025, 918, 42);
-  // East Peninsula: Grand Port & Industrial Docks (280..1180 X, 202..1120 Z)
-  addLandPlate(730, 661, 900, 918, 42);
-  // Far South Shore: South Quarter & South Ring Highway (-155..280 X, 360..1120 Z)
-  addLandPlate(62.5, 740, 435, 760, 32);
+  // Flat hero building & landmark pads (enterable buildings + park + taxi depot + skate park + piers)
+  const HERO_PADS: [number, number, number, number][] = [
+    [-16, -96, 13, 13], [16, -96, 12, 13], [0, -64, 16, 12], [-96, -96, 13, 12], [-64, -64, 13, 13],
+    [96, -96, 13, 13], [64, -64, 12, 13], [-16, -16, 13, 11], [18, -16, 10, 9], [-16, 16, 11, 10],
+    [18, 16, 12, 12], [-96, -16, 13, 12], [-64, 16, 12, 11], [64, -14, 9, 8], [96, -14, 10, 9],
+    [64, 16, 9, 8], [96, 16, 9, 8], [64, 64, 9, 8], [96, 64, 10, 8], [64, 96, 9, 8], [96, 96, 10, 8],
+    [-96, 64, 13, 10], [-64, 64, 11, 9], [-96, 96, 10, 9], [-64, 96, 12, 10],
+    [-156, -80, 11, 16], [-156, 0, 11, 15], [-156, 80, 10, 12], [152, -80, 10, 13], [152, 0, 10, 11], [152, 80, 10, 11],
+    [-80, -156, 16, 10], [0, -156, 17, 11], [80, -156, 14, 10],
+    [-250, -158, 11, 12], [-172, -158, 11, 10], [-250, -82, 10, 9], [-172, -82, 11, 10],
+    [224, -158, 11, 10], [152, -158, 11, 11], [224, -82, 10, 9],
+    [224, 80, 12, 12], [224, 152, 11, 10], [420, 180, 13, 12], [640, 160, 14, 13],
+    [-650, -640, 13, 15], [-440, -640, 14, 15], [-650, -450, 13, 15], [-440, -450, 14, 15],
+    [-380, -370, 11, 10], [-650, -370, 11, 9], [-460, -370, 14, 12],
+    [410, -630, 14, 13], [490, -630, 14, 13], [640, -630, 15, 13],
+    [410, -440, 14, 12], [490, -440, 14, 13], [640, -440, 14, 12], [410, -370, 11, 10], [640, -370, 12, 11], [490, -250, 11, 10],
+    [80, 510, 11, 9], [170, 510, 11, 9], [80, 700, 11, 10], [170, 700, 11, 10],
+    [400, 510, 11, 9], [490, 510, 11, 9], [400, 700, 11, 9], [490, 700, 10, 9],
+    [-650, 500, 10, 9], [-650, 680, 11, 10], [-420, 680, 11, 9], [-380, 495, 10, 9], [-730, 500, 10, 9],
+    [-80, -640, 10, 9], [80, -640, 10, 9], [-80, -490, 11, 9], [80, -490, 10, 9],
+    [0, 80, 34, 34],       // Central Park & Fountain
+    [-80, 162, 27, 23],    // Skate Park
+    [-266, 0, 22, 18],     // Taxi Depot
+    [-460, 540, 48, 48],   // Village Lake
+    [40, 48, 22, 22],      // Spawn Plaza
+    // 5 Hospitals
+    [-266, 80, 16, 13],
+    [252, 0, 16, 13],
+    [500, -372, 16, 13],
+    [-555, -372, 16, 13],
+    [-210, 530, 16, 13],
+    // 5 Grocery Stores
+    [-16, 160, 10, 9],
+    [274, -158, 10, 9],
+    [410, -256, 10, 9],
+    [-110, 510, 10, 9],
+    [-380, -256, 10, 9],
+    // 7 Gas Stations
+    [-167, 164, 15, 12],
+    [-160, 480, 15, 12],
+    [280, 520, 15, 12],
+    [-380, -157, 15, 12],
+    [380, -157, 15, 12],
+    [380, -257, 15, 12],
+    [-160, -257, 15, 12],
+  ];
 
-  // East Industrial Factory Island (far away across ocean strait: x=1260..1910, z=-370..250!)
-  addLandPlate(1585, -60, 650, 620, 34);
+  // Raw continuous natural elevation field (0 on coastlines/bridges/downtown-core; gentle hills in city; rich hills outside)
+  const rawHillBase = (x: number, z: number): number => {
+    // Coastal & water anchors must remain near y=0 for seamless water entry, bridge ramps & piers
+    const distFromCoastX = x < 0 ? x - (-1460) : 1180 - x;
+    const distFromCoastZ = z < 0 ? z - (-1400) : 1400 - z;
+    let shoreMask = smoothstep01((Math.min(distFromCoastX, distFromCoastZ) - 18) / 72);
+    // Keep Cove Bay shores, piers, bridge approaches & factory causeway approach flat at y=0
+    if (x > -240 && x < 340 && z > 115 && z < 430) {
+      const dxBay = Math.max(0, Math.abs(x - 60) - 210);
+      const dzBay = Math.max(0, Math.abs(z - 275) - 125);
+      shoreMask *= smoothstep01(Math.hypot(dxBay, dzBay) / 68);
+    }
+    if (Math.hypot(x + 460, z - 540) < 92) {
+      shoreMask *= smoothstep01((Math.hypot(x + 460, z - 540) - 48) / 44);
+    }
+    if (x > 840 && Math.abs(z + 120) < 90) {
+      shoreMask *= smoothstep01(Math.hypot(Math.max(0, 910 - x), Math.max(0, Math.abs(z + 120) - 24)) / 65);
+    }
+    if (shoreMask <= 0.001) return 0;
+
+    // Gentle occasional city hills vs more frequent & pronounced countryside/off-road elevation
+    const coreDist = Math.hypot(x * 0.92, z * 0.95);
+    const cityBlend = smoothstep01((coreDist - 150) / 240); // Flat downtown core, occasional soft hills mid-city
+    const outerBlend = smoothstep01((Math.max(Math.abs(x) - 820, Math.abs(z) - 800)) / 240);
+
+    // Occasional broad city undulations (~0..3.6m)
+    const cityWaveA = Math.max(0, Math.sin(x * 0.0042 + 0.6) * Math.cos(z * 0.0045 - 0.3));
+    const cityWaveB = Math.max(0, Math.sin((x - z) * 0.0036 + 1.4) * Math.sin((x + z) * 0.0029));
+    const cityHill = (cityWaveA * 2.8 + cityWaveB * 1.9) * cityBlend;
+
+    // Rural villages (west peninsula & north valley) moderate rolling hills (~0..6.5m)
+    const isRuralInner = (x < -340 && z > 360) || (Math.abs(x) < 300 && z < -360);
+    const ruralBoost = isRuralInner ? 0.55 : 0;
+
+    // Countryside & outer off-road hills/ridges/valleys (~0..15.5m)
+    const offIntensity = Math.max(outerBlend, ruralBoost * 0.55);
+    const h1 = (Math.sin(x * 0.0052 + 0.4) * Math.cos(z * 0.0048 - 0.7) + 1) * 0.5;
+    const h2 = (Math.sin(x * 0.0115 - z * 0.0085 + 1.1) + 1) * 0.5;
+    const h3 = (Math.cos(x * 0.021 + z * 0.018) + 1) * 0.5;
+    const offHills = (h1 * 9.5 + h2 * 4.8 + h3 * 1.6) * offIntensity;
+
+    return (cityHill + offHills) * shoreMask;
+  };
+
+  // Pre-bake heightGrid with coast/water drop-off, cross-road leveling & flat hero pads
+  const islandSignedDist = (x: number, z: number): number => {
+    // Underwater inside Southern Cove Bay & Village Lake
+    if (x >= -160 && x <= 280 && z >= 200 && z <= 360) {
+      const dx = Math.min(x - (-160), 280 - x);
+      const dz = Math.min(z - 200, 360 - z);
+      return -Math.min(dx, dz);
+    }
+    const lakeD = Math.hypot(x + 460, z - 540) - 41;
+    if (lakeD < 0) return lakeD;
+
+    // Distance inside main island coastline polygon
+    let inLand = -999;
+    const boxSigned = (x0: number, x1: number, z0: number, z1: number) => {
+      if (x >= x0 && x <= x1 && z >= z0 && z <= z1) {
+        return Math.min(x - x0, x1 - x, z - z0, z1 - z);
+      }
+      const ox = x < x0 ? x0 - x : x > x1 ? x - x1 : 0;
+      const oz = z < z0 ? z0 - z : z > z1 ? z - z1 : 0;
+      return -Math.hypot(ox, oz);
+    };
+    inLand = Math.max(
+      boxSigned(-1460, 1180, -1400, 202),
+      boxSigned(-1460, -155, 200, 1400),
+      boxSigned(278, 1180, 200, 1400),
+      boxSigned(-157, 280, 358, 1400)
+    );
+    return Math.min(inLand, lakeD);
+  };
+
+  for (let iz = 0; iz < HM_NZ; iz++) {
+    const gz = HM_MIN_Z + iz * HM_DZ;
+    for (let ix = 0; ix < HM_NX; ix++) {
+      const gx = HM_MIN_X + ix * HM_DX;
+      const coastD = islandSignedDist(gx, gz);
+      if (coastD <= -22) {
+        heightGrid[iz * HM_NX + ix] = -3.8;
+        continue;
+      }
+      let h = rawHillBase(gx, gz);
+
+      // Level cross-slope cleanly across ALL non-bridge ROAD_SEGMENTS while keeping longitudinal road hills!
+      let bestRoadWeight = 0;
+      let roadTargetH = h;
+      for (let ri = 0; ri < ROAD_SEGMENTS.length; ri++) {
+        const seg = ROAD_SEGMENTS[ri];
+        if (seg.kind === 'bridge' || seg.start > 1200) continue;
+        const along = seg.axis === 'x' ? gx : gz;
+        if (along < seg.start - 10 || along > seg.end + 10) continue;
+        const cross = Math.abs((seg.axis === 'x' ? gz : gx) - seg.coord);
+        const flatHalf = seg.width * 0.5 + seg.sidewalk + 3.5;
+        const blendHalf = flatHalf + 15;
+        if (cross < blendHalf) {
+          const w = 1 - smoothstep01((cross - flatHalf) / (blendHalf - flatHalf));
+          if (w > bestRoadWeight) {
+            bestRoadWeight = w;
+            const projX = seg.axis === 'x' ? Math.max(seg.start, Math.min(seg.end, gx)) : seg.coord;
+            const projZ = seg.axis === 'x' ? seg.coord : Math.max(seg.start, Math.min(seg.end, gz));
+            roadTargetH = rawHillBase(projX, projZ);
+          }
+        }
+      }
+      if (bestRoadWeight > 0) {
+        h = h * (1 - bestRoadWeight) + roadTargetH * bestRoadWeight;
+      }
+
+      // Flatten building pads smoothly so enterable interiors & skatepark sit perfectly level
+      for (let pi = 0; pi < HERO_PADS.length; pi++) {
+        const [px, pz, rX, rZ] = HERO_PADS[pi];
+        const dx = Math.max(0, Math.abs(gx - px) - rX);
+        const dz = Math.max(0, Math.abs(gz - pz) - rZ);
+        const d = Math.hypot(dx, dz);
+        if (d < 16) {
+          const w = 1 - smoothstep01(d / 16);
+          const padH = rawHillBase(px, pz);
+          h = h * (1 - w) + padH * w;
+        }
+      }
+
+      // Coastal beach & lake shore slope smoothly from 0 down into -3.8m water bed
+      if (coastD < 26) {
+        const t = smoothstep01((coastD + 20) / 46);
+        const coastH = coastD < 0 ? (coastD / 22) * 3.8 : 0.04;
+        h = coastD < 0 ? coastH : coastH + (h - coastH) * t;
+      }
+      heightGrid[iz * HM_NX + ix] = h;
+    }
+  }
+
+  const terrainHeightAt = (x: number, z: number): number => {
+    if (x >= 1220) {
+      // Factory Island flat engineered concrete terrace vs ocean bed
+      const onFactory = x >= 1260 && x <= 1910 && z >= -370 && z <= 250;
+      return onFactory ? 0.0 : -3.8;
+    }
+    const fx = (x - HM_MIN_X) / HM_DX;
+    const fz = (z - HM_MIN_Z) / HM_DZ;
+    const ix = Math.max(0, Math.min(HM_NX - 2, Math.floor(fx)));
+    const iz = Math.max(0, Math.min(HM_NZ - 2, Math.floor(fz)));
+    const tx = Math.max(0, Math.min(1, fx - ix));
+    const tz = Math.max(0, Math.min(1, fz - iz));
+    const row0 = iz * HM_NX;
+    const row1 = (iz + 1) * HM_NX;
+    const h00 = heightGrid[row0 + ix];
+    const h10 = heightGrid[row0 + ix + 1];
+    const h01 = heightGrid[row1 + ix];
+    const h11 = heightGrid[row1 + ix + 1];
+    return (h00 * (1 - tx) + h10 * tx) * (1 - tz) + (h01 * (1 - tx) + h11 * tx) * tz;
+  };
+
+  // === CONTINUOUS DISPLACED VERTEX-COLORED ISLAND TERRAIN MESH ===
+  const terrainTex = textures.grass.clone();
+  terrainTex.needsUpdate = true;
+  terrainTex.repeat.set(68, 68);
+  const terrainGeo = new THREE.PlaneGeometry(2900, 3040, 196, 196);
+  terrainGeo.rotateX(-Math.PI / 2);
+  terrainGeo.translate(-140, 0, 0);
+  {
+    const pos = terrainGeo.attributes.position as THREE.BufferAttribute;
+    const colors = new Float32Array(pos.count * 3);
+    const cTmp = new THREE.Color();
+    const cShore = new THREE.Color(0xd2bd8e);
+    const cCity = new THREE.Color(0x90959c);
+    const cRichLawn = new THREE.Color(0x6d9c58);
+    const cPoor = new THREE.Color(0x8a8379);
+    const cMeadow = new THREE.Color(0x659642);
+    const cMeadowWarm = new THREE.Color(0x81a545);
+    const cForest = new THREE.Color(0x3f6132);
+    const cRock = new THREE.Color(0x6d685f);
+
+    for (let i = 0; i < pos.count; i++) {
+      const wx = pos.getX(i);
+      const wz = pos.getZ(i);
+      const wy = terrainHeightAt(wx, wz);
+      pos.setY(i, wy);
+
+      // Finite-difference slope for rocky ridges
+      const sx = Math.abs(terrainHeightAt(wx + 8, wz) - terrainHeightAt(wx - 8, wz)) / 16;
+      const sz = Math.abs(terrainHeightAt(wx, wz + 8) - terrainHeightAt(wx, wz - 8)) / 16;
+      const slope = Math.hypot(sx, sz);
+
+      if (wy < 0.12) {
+        cTmp.copy(cShore);
+      } else if (wx > -290 && wx < 880 && wz > -260 && wz < 200) {
+        cTmp.copy(cCity);
+      } else if (wx >= 290 && wz < -200 && wz >= -840 && wx <= 880) {
+        cTmp.copy(cCity);
+      } else if (wx < -290 && wx >= -880 && wz < -260 && wz >= -840) {
+        cTmp.copy(cRichLawn);
+      } else if (wz > 350 && wx >= -310 && wx <= 880 && wz <= 850) {
+        cTmp.copy(cPoor);
+      } else {
+        // Outer countryside: vibrant meadows + deep mossy forest floor
+        const meadowWave = Math.sin(wx * 0.008) * Math.cos(wz * 0.0075);
+        if (meadowWave > 0.15) {
+          cTmp.copy(cMeadow).lerp(cMeadowWarm, (meadowWave - 0.15) * 0.8);
+        } else {
+          cTmp.copy(cForest).lerp(cMeadow, Math.max(0, (meadowWave + 0.4) * 1.1));
+        }
+      }
+      if (slope > 0.16 && wy > 1.2) {
+        cTmp.lerp(cRock, Math.min(0.75, (slope - 0.16) * 2.4));
+      }
+      colors[i * 3] = cTmp.r;
+      colors[i * 3 + 1] = cTmp.g;
+      colors[i * 3 + 2] = cTmp.b;
+    }
+    terrainGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    terrainGeo.computeVertexNormals();
+  }
+  const terrainMat = new THREE.MeshStandardMaterial({
+    map: terrainTex,
+    vertexColors: true,
+    roughness: 0.94,
+    metalness: 0.02,
+  });
+  const terrainMesh = new THREE.Mesh(terrainGeo, terrainMat);
+  terrainMesh.receiveShadow = true;
+  group.add(terrainMesh);
+
+  // Factory Island Coastal Sand + Meadow Base Plate (engineered flat industrial island)
+  const sandMat = new THREE.MeshStandardMaterial({ map: textures.sand, roughness: 0.94 });
+  const factorySandPlate = new THREE.Mesh(new THREE.BoxGeometry(650, 0.36, 620), sandMat);
+  factorySandPlate.position.set(1585, -0.22, -60);
+  factorySandPlate.receiveShadow = true;
+  group.add(factorySandPlate);
 
   // Scenic Sculpted Multi-Ridge Mountains with Vertex-Colored Biome Strata & Solid Radial Collision!
   const hillSpecs: { x: number; z: number; r: number; h: number }[] = [
-    { x: -520, z: -1020, r: 92, h: 102 },
-    { x: 0, z: -1035, r: 108, h: 124 },
-    { x: 520, z: -1020, r: 88, h: 94 },
-    { x: -1060, z: -260, r: 90, h: 88 },
-    { x: -1060, z: 320, r: 84, h: 78 },
-    { x: 1080, z: 420, r: 90, h: 92 }, // Moved clear of Factory Expressway at z=-120!
+    { x: -640, z: -1255, r: 92, h: 102 },
+    { x: 0, z: -1270, r: 108, h: 124 },
+    { x: 640, z: -1255, r: 88, h: 94 },
+    { x: -1372, z: -260, r: 74, h: 88 },
+    { x: -1372, z: 420, r: 72, h: 78 },
+    { x: 1080, z: 420, r: 90, h: 92 }, // Clear of Factory Expressway at z=-120
     { x: 1080, z: 960, r: 82, h: 74 },
-    { x: -1040, z: 970, r: 86, h: 80 },
+    { x: -1365, z: 1240, r: 80, h: 82 },
     { x: 1620, z: -490, r: 95, h: 98 }, // Backdrop peak north of Factory District
   ];
   const mtnBiomeMat = new THREE.MeshStandardMaterial({
@@ -676,6 +985,7 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
   });
   for (let mi = 0; mi < hillSpecs.length; mi++) {
     const h = hillSpecs[mi];
+    const baseY = terrainHeightAt(h.x, h.z);
     // High-resolution sculpted cone displaced with ridged trigonometric rock strata
     const geo = new THREE.ConeGeometry(h.r, h.h, 28, 12, false);
     const pos = geo.attributes.position as THREE.BufferAttribute;
@@ -707,7 +1017,7 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
     geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
     geo.computeVertexNormals();
     const mMesh = new THREE.Mesh(geo, mtnBiomeMat);
-    mMesh.position.set(h.x, h.h * 0.46, h.z);
+    mMesh.position.set(h.x, baseY + h.h * 0.44, h.z);
     mMesh.castShadow = true;
     mMesh.receiveShadow = true;
     group.add(mMesh);
@@ -719,7 +1029,9 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
       maxX: h.x + colR,
       minZ: h.z - colR,
       maxZ: h.z + colR,
-      height: h.h,
+      height: baseY + h.h,
+      minY: baseY - 4,
+      maxY: baseY + h.h,
       kind: 'building',
     });
   }
@@ -1221,39 +1533,8 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
     addIndWall(1580, 198, 560, 1.2);
   }
 
-  // Textured District Base Plates (low height so roads, markings & sidewalks sit crisply on top!)
-  const citySlabMat = new THREE.MeshStandardMaterial({
-    map: textures.sidewalk,
-    bumpMap: textures.sidewalkBump,
-    bumpScale: 0.04,
-    roughness: 0.84,
-    metalness: 0.04,
-  });
+  // Textured grass material used for park lawns and villa gardens
   const richLawnMat = new THREE.MeshStandardMaterial({ map: textures.grass, color: 0x7aa368, roughness: 0.9 });
-  const poorSlabMat = new THREE.MeshStandardMaterial({
-    map: textures.sidewalk,
-    bumpMap: textures.sidewalkBump,
-    bumpScale: 0.05,
-    color: 0x9c958d,
-    roughness: 0.9,
-  });
-
-  let slabIdx = 0;
-  const addSlab = (sx: number, sz: number, sw: number, sd: number, mat: THREE.Material) => {
-    const slab = new THREE.Mesh(new THREE.BoxGeometry(sw, 0.06, sd), mat);
-    slab.position.set(sx, 0.0 + slabIdx++ * 0.016, sz);
-    slab.receiveShadow = true;
-    group.add(slab);
-  };
-
-  // Central Los Palma + San Verde + Bayside + Outer Metropolis
-  addSlab(0, -40, 620, 440, citySlabMat);
-  addSlab(-600, -580, 560, 500, richLawnMat); // Beverly Woods White Villas
-  addSlab(600, -560, 560, 540, citySlabMat); // Neo-City East Megapolis
-  addSlab(100, 610, 460, 460, poorSlabMat); // South Quarter (textured concrete, NOT flat brown!)
-  addSlab(-600, -40, 560, 440, citySlabMat); // San Verde West City
-  addSlab(600, 120, 560, 580, citySlabMat); // Port & Industrial East
-  addSlab(600, 610, 560, 460, poorSlabMat); // Far South Industrial / Residential
 
   // Port San Marco Concrete Wharf & Deep-Water Pier
   const wharfMat = new THREE.MeshStandardMaterial({
@@ -1451,23 +1732,28 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
     const horizontal = seg.axis === 'x';
     const cx = horizontal ? center : seg.coord;
     const cz = horizontal ? seg.coord : center;
+    const segsAlong = Math.max(4, Math.ceil(len / 12));
 
-    // Raised concrete sidewalk curbs flanking every paved road (offset by axis to prevent corner z-fighting)
+    // Raised concrete sidewalk curbs flanking every paved road, conformed to terrain height
     if (seg.sidewalk > 0 && seg.kind !== 'bridge') {
       const swTotalW = seg.width + seg.sidewalk * 2;
-      const swMesh = new THREE.Mesh(
-        new THREE.BoxGeometry(horizontal ? len : swTotalW, 0.08, horizontal ? swTotalW : len),
-        sidewalkStripMat
-      );
-      swMesh.position.set(cx, horizontal ? 0.055 : 0.045, cz);
+      const swGeo = new THREE.BoxGeometry(swTotalW, 0.16, len, 2, 1, segsAlong);
+      if (horizontal) swGeo.rotateY(Math.PI / 2);
+      swGeo.translate(cx, horizontal ? 0.035 : 0.025, cz);
+      const swPos = swGeo.attributes.position as THREE.BufferAttribute;
+      for (let vi = 0; vi < swPos.count; vi++) {
+        swPos.setY(vi, swPos.getY(vi) + terrainHeightAt(swPos.getX(vi), swPos.getZ(vi)));
+      }
+      swGeo.computeVertexNormals();
+      const swMesh = new THREE.Mesh(swGeo, sidewalkStripMat);
       swMesh.receiveShadow = true;
       group.add(swMesh);
     }
 
-    // Bridge asphalt & concrete structure are built continuously with sloped ramps below (skip flat plane to prevent vertical walls/z-fighting!)
+    // Bridge asphalt & concrete structure are built continuously with sloped ramps below
     if (seg.kind === 'bridge') continue;
 
-    // Distinct vertical separation (1.4cm+ steps) eliminates road/intersection/sidewalk flicker on mobile GPUs
+    // Distinct vertical separation (1.4cm+ steps) + terrain conformation
     const roadY =
       seg.kind === 'highway'
         ? horizontal
@@ -1483,10 +1769,16 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
         ? 0.128
         : 0.115;
     const mat = getRoadMat(seg.kind, len);
-    const m = new THREE.Mesh(new THREE.PlaneGeometry(seg.width, len), mat);
-    m.rotation.x = -Math.PI / 2;
-    if (horizontal) m.rotation.z = Math.PI / 2;
-    m.position.set(cx, roadY, cz);
+    const roadGeo = new THREE.PlaneGeometry(seg.width, len, 2, segsAlong);
+    roadGeo.rotateX(-Math.PI / 2);
+    if (horizontal) roadGeo.rotateY(Math.PI / 2);
+    roadGeo.translate(cx, roadY, cz);
+    const rPos = roadGeo.attributes.position as THREE.BufferAttribute;
+    for (let vi = 0; vi < rPos.count; vi++) {
+      rPos.setY(vi, rPos.getY(vi) + terrainHeightAt(rPos.getX(vi), rPos.getZ(vi)));
+    }
+    roadGeo.computeVertexNormals();
+    const m = new THREE.Mesh(roadGeo, mat);
     m.receiveShadow = true;
     group.add(m);
   }
@@ -1703,15 +1995,19 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
       }
     }
   }
+  let interInst: THREE.InstancedMesh | null = null;
   if (interRects.length > 0) {
-    const interInst = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), interMat, interRects.length);
+    interInst = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), interMat, interRects.length);
     interInst.receiveShadow = true;
     interRects.forEach((ir, i) => {
-      interDummy.position.set(ir.x, ir.y, ir.z);
-      interDummy.rotation.set(0, 0, 0);
+      const th = terrainHeightAt(ir.x, ir.z);
+      const slopeX = (terrainHeightAt(ir.x + 4, ir.z) - terrainHeightAt(ir.x - 4, ir.z)) / 8;
+      const slopeZ = (terrainHeightAt(ir.x, ir.z + 4) - terrainHeightAt(ir.x, ir.z - 4)) / 8;
+      interDummy.position.set(ir.x, th + ir.y, ir.z);
+      interDummy.rotation.set(Math.atan(slopeZ), 0, -Math.atan(slopeX));
       interDummy.scale.set(ir.w, 1, ir.d);
       interDummy.updateMatrix();
-      interInst.setMatrixAt(i, interDummy.matrix);
+      interInst!.setMatrixAt(i, interDummy.matrix);
     });
     interInst.computeBoundingSphere();
     group.add(interInst);
@@ -1720,7 +2016,8 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
     const zebraGeo = new THREE.PlaneGeometry(0.85, 2.5).rotateX(-Math.PI / 2);
     const zebraInst = new THREE.InstancedMesh(zebraGeo, stripeMat, zebraPositions.length);
     zebraPositions.forEach((zp, idx) => {
-      interDummy.position.set(zp.x, 0.214, zp.z);
+      const th = terrainHeightAt(zp.x, zp.z);
+      interDummy.position.set(zp.x, th + 0.214, zp.z);
       interDummy.rotation.set(0, zp.rotY, 0);
       interDummy.scale.set(1, 1, 1);
       interDummy.updateMatrix();
@@ -1738,7 +2035,7 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
   });
   const addHighwayGantry = (gx: number, gz: number, span: number, axis: 'x' | 'z') => {
     const gg = new THREE.Group();
-    gg.position.set(gx, 0, gz);
+    gg.position.set(gx, terrainHeightAt(gx, gz), gz);
     if (axis === 'x') gg.rotation.y = Math.PI / 2;
     const p1 = new THREE.Mesh(new THREE.BoxGeometry(0.7, 9.2, 0.7), gantrySteelMat);
     p1.position.set(-span * 0.5, 4.6, 0);
@@ -1767,16 +2064,17 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
   addHighwayGantry(440, 440, 23, 'x');
 
   // 3. Central City Park Block & High-Polygon 28-Seg Fountain + Coastal Yachts
+  const parkBaseY = terrainHeightAt(0, 80);
   const parkMat = new THREE.MeshStandardMaterial({ map: textures.grass, roughness: 0.92 });
   const park = new THREE.Mesh(new THREE.BoxGeometry(62, 0.14, 62), parkMat);
-  park.position.set(0, 0.05, 80);
+  park.position.set(0, parkBaseY + 0.05, 80);
   park.receiveShadow = true;
   group.add(park);
 
   const stoneMat = new THREE.MeshStandardMaterial({ color: 0xd6d3d1, roughness: 0.75 });
   const waterMat = new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.1, metalness: 0.25 });
   const fountainGroup = new THREE.Group();
-  fountainGroup.position.set(0, 0.12, 80);
+  fountainGroup.position.set(0, parkBaseY + 0.12, 80);
   const basin = new THREE.Mesh(new THREE.CylinderGeometry(5.5, 6.2, 1.0, 28), stoneMat);
   basin.position.y = 0.5;
   basin.castShadow = true;
@@ -1794,7 +2092,7 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
   plume.position.y = 3.7;
   fountainGroup.add(basin, rimRing, fWater, spire, topBowl, plume);
   group.add(fountainGroup);
-  colliders.push({ minX: -5.8, maxX: 5.8, minZ: 74.2, maxZ: 85.8, height: 3.2, kind: 'prop' });
+  colliders.push({ minX: -5.8, maxX: 5.8, minZ: 74.2, maxZ: 85.8, height: parkBaseY + 3.2, minY: parkBaseY - 1, maxY: parkBaseY + 3.2, kind: 'prop' });
 
   // Luxury Moored Yachts in Cove & Bayside (higher-poly nautical detail!)
   const addYacht = (yx: number, yz: number, yaw: number) => {
@@ -2057,10 +2355,16 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
     serviceType?: ShopType
   ) => {
     const id = buildingCounter++;
+    const baseY = terrainHeightAt(x, z);
     const bGroup = new THREE.Group();
-    bGroup.position.set(x, 0, z);
+    bGroup.position.set(x, baseY, z);
     bGroup.matrixAutoUpdate = false;
     bGroup.updateMatrix();
+
+    // Subtle stone foundation skirt extending 1.4m downward so building walls sit flush on any slope
+    const plinthSkirt = new THREE.Mesh(new THREE.BoxGeometry(w + 0.35, 1.6, d + 0.35), trimMat);
+    plinthSkirt.position.y = -0.78;
+    bGroup.add(plinthSkirt);
 
     const bodyMat =
       style === 'skyscraper' ? skyMat : style === 'commercial' ? brickMat : stuccoMat;
@@ -2313,6 +2617,117 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
       shopRing.rotation.x = -Math.PI / 2;
       shopRing.position.set(0, 0.12, 0.6);
       gfInterior.add(podium, podiumRim, desk, banner, shopRing);
+    } else if (serviceType === 'gym') {
+      const rubberMat = new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.9 });
+      const steelMat = new THREE.MeshStandardMaterial({ color: 0x64748b, metalness: 0.85, roughness: 0.25 });
+      const padMat = new THREE.MeshStandardMaterial({ color: 0xb45309, roughness: 0.65 });
+      const matFloor = new THREE.Mesh(new THREE.BoxGeometry(w - 1.2, 0.06, d - 1.2), rubberMat);
+      matFloor.position.set(0, 0.08, 0);
+      // Weight bench & barbell
+      const bench = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.45, 1.8), padMat);
+      bench.position.set(-w * 0.24, 0.32, -d * 0.14);
+      const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 2.2, 8), steelMat);
+      bar.rotation.z = Math.PI / 2;
+      bar.position.set(-w * 0.24, 1.05, -d * 0.18);
+      const plateL = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.28, 0.1, 12), rubberMat);
+      plateL.rotation.z = Math.PI / 2;
+      plateL.position.set(-w * 0.24 - 0.95, 1.05, -d * 0.18);
+      const plateR = plateL.clone();
+      plateR.position.x = -w * 0.24 + 0.95;
+      // Heavy punching bag
+      const bag = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.26, 1.4, 12), new THREE.MeshStandardMaterial({ color: 0x991b1b, roughness: 0.55 }));
+      bag.position.set(w * 0.26, 1.65, -d * 0.12);
+      // Treadmill silhouette
+      const tread = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.22, 2.1), steelMat);
+      tread.position.set(w * 0.22, 0.2, d * 0.12);
+      const banner = new THREE.Mesh(
+        new THREE.BoxGeometry(w * 0.54, 1.2, 0.14),
+        new THREE.MeshBasicMaterial({ map: createSignTexture('КАЧАЛКА • СИЛА & БЕГ', '#78350f', '#fbbf24') })
+      );
+      banner.position.set(0, 2.6, -d / 2 + 0.78);
+      const shopRing = new THREE.Mesh(
+        new THREE.RingGeometry(0.95, 1.25, 24),
+        new THREE.MeshBasicMaterial({ color: 0xf59e0b, side: THREE.DoubleSide })
+      );
+      shopRing.rotation.x = -Math.PI / 2;
+      shopRing.position.set(0, 0.14, 0.6);
+      gfInterior.add(matFloor, bench, bar, plateL, plateR, bag, tread, banner, shopRing);
+    } else if (serviceType === 'grocery') {
+      // Detailed Supermarket / Продуктовый 24/7 Interior: Checkouts, Gondola Aisles, Chilled Coolers & Produce!
+      const shelfBodyMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.5 });
+      const coolerFrameMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.4, metalness: 0.5 });
+      const coolerGlowMat = new THREE.MeshBasicMaterial({ color: 0xbae6fd });
+      const prodColors = [0xef4444, 0xf59e0b, 0x22c55e, 0x3b82f6, 0xa855f7, 0xeab308];
+
+      // Chilled Drink & Dairy Coolers along back wall
+      for (const cx of [-w * 0.25, 0, w * 0.25]) {
+        const cooler = new THREE.Mesh(new THREE.BoxGeometry(w * 0.22, 2.25, 0.72), coolerFrameMat);
+        cooler.position.set(cx, 1.15, -d / 2 + 1.0);
+        const coolerGlass = new THREE.Mesh(new THREE.BoxGeometry(w * 0.19, 1.65, 0.08), coolerGlowMat);
+        coolerGlass.position.set(cx, 1.22, -d / 2 + 1.38);
+        gfInterior.add(cooler, coolerGlass);
+      }
+
+      // Two stocked center gondola product aisles
+      for (const ax of [-w * 0.2, w * 0.18]) {
+        const aisle = new THREE.Mesh(new THREE.BoxGeometry(0.95, 1.65, d * 0.34), shelfBodyMat);
+        aisle.position.set(ax, 0.85, -d * 0.04);
+        gfInterior.add(aisle);
+        for (let row = 0; row < 3; row++) {
+          for (let col = 0; col < 3; col++) {
+            const box = new THREE.Mesh(
+              new THREE.BoxGeometry(1.06, 0.22, 0.32),
+              new THREE.MeshStandardMaterial({ color: prodColors[(row * 3 + col) % prodColors.length], roughness: 0.55 })
+            );
+            box.position.set(ax, 0.45 + row * 0.48, -d * 0.14 + col * 0.65);
+            gfInterior.add(box);
+          }
+        }
+      }
+
+      // Fresh fruit & vegetable produce crates near front left
+      for (let p = 0; p < 3; p++) {
+        const crate = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.68, 0.75), darkWoodMat);
+        crate.position.set(-w * 0.32, 0.36, d * 0.18 - p * 0.95);
+        const fruit = new THREE.Mesh(
+          new THREE.BoxGeometry(0.78, 0.16, 0.58),
+          new THREE.MeshStandardMaterial({ color: p === 0 ? 0xdc2626 : p === 1 ? 0x16a34a : 0xf97316, roughness: 0.6 })
+        );
+        fruit.position.set(-w * 0.32, 0.74, d * 0.18 - p * 0.95);
+        gfInterior.add(crate, fruit);
+      }
+
+      // Checkout counter + conveyor + cash register + cashier clerk!
+      const checkout = new THREE.Mesh(new THREE.BoxGeometry(3.2, 1.0, 0.92), counterMat);
+      checkout.position.set(w * 0.22, 0.5, d * 0.22);
+      const belt = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.06, 0.54), blackMat);
+      belt.position.set(w * 0.16, 1.02, d * 0.22);
+      const register = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.38, 0.42), coolerFrameMat);
+      register.position.set(w * 0.31, 1.18, d * 0.22);
+      const clerkBody = new THREE.Mesh(
+        new THREE.BoxGeometry(0.44, 0.7, 0.28),
+        new THREE.MeshStandardMaterial({ color: 0x059669, roughness: 0.7 })
+      );
+      clerkBody.position.set(w * 0.24, 1.08, d * 0.32);
+      const clerkHead = new THREE.Mesh(
+        new THREE.SphereGeometry(0.18, 8, 8),
+        new THREE.MeshStandardMaterial({ color: 0xd6a48a, roughness: 0.7 })
+      );
+      clerkHead.position.set(w * 0.24, 1.62, d * 0.32);
+
+      const banner = new THREE.Mesh(
+        new THREE.BoxGeometry(w * 0.56, 1.0, 0.14),
+        new THREE.MeshBasicMaterial({ map: createSignTexture('ПРОДУКТЫ • КАССА 24/7', '#065f46', '#6ee7b7') })
+      );
+      banner.position.set(0, 2.75, -d / 2 + 0.78);
+
+      const shopRing = new THREE.Mesh(
+        new THREE.RingGeometry(0.95, 1.25, 24),
+        new THREE.MeshBasicMaterial({ color: 0x10b981, side: THREE.DoubleSide })
+      );
+      shopRing.rotation.x = -Math.PI / 2;
+      shopRing.position.set(0, 0.12, 0.85);
+      gfInterior.add(checkout, belt, register, clerkBody, clerkHead, banner, shopRing);
     } else if (style === 'house') {
       // Cozy Residential Home: Living area, Dining/Kitchen, Bedroom & Rugs
       const rug = new THREE.Mesh(rugGeo, rugMat);
@@ -2422,6 +2837,8 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
       food: { hex: 0x22c55e, bg: '#15803d', fg: '#ffffff', prefix: 'ЕДА 24/7' },
       pharmacy: { hex: 0xf43f5e, bg: '#be123c', fg: '#ffffff', prefix: 'АПТЕКА +' },
       dealer: { hex: 0x38bdf8, bg: '#0369a1', fg: '#ffffff', prefix: 'АВТОСАЛОН' },
+      gym: { hex: 0xf59e0b, bg: '#b45309', fg: '#fef3c7', prefix: 'КАЧАЛКА' },
+      grocery: { hex: 0x10b981, bg: '#047857', fg: '#ffffff', prefix: 'ПРОДУКТЫ' },
     };
     const sv = serviceType ? SHOP_VISUALS[serviceType] : null;
     const signText = sv ? `${sv.prefix} • ${label.toUpperCase()}` : label.toUpperCase();
@@ -2520,7 +2937,7 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
         maxZ: z + stairZSouth + 0.1,
       };
 
-      // World-space stair ramp data for continuous walking up & down
+      // World-space stair ramp data shifted to building elevation baseY
       stairs.push(
         {
           minX: x + stair1MinLx - 0.25,
@@ -2529,8 +2946,8 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
           maxZ: z + stairZSouth + 0.2,
           zStart: z + stairZSouth,
           zEnd: z + stairZNorth,
-          yStart: 0,
-          yEnd: 4.0,
+          yStart: baseY,
+          yEnd: baseY + 4.0,
         },
         {
           minX: x + stair2MinLx - 0.25,
@@ -2539,8 +2956,8 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
           maxZ: z + stairZSouth + 0.2,
           zStart: z + stairZNorth,
           zEnd: z + stairZSouth,
-          yStart: 4.0,
-          yEnd: 8.0,
+          yStart: baseY + 4.0,
+          yEnd: baseY + 8.0,
         }
       );
 
@@ -2653,8 +3070,8 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
         fg.add(midHallSegment);
 
         // Register colliders strictly for this floor height!
-        const cMinY = floorY - 0.1;
-        const cMaxY = floorY + 3.9;
+        const cMinY = baseY + floorY - 0.1;
+        const cMaxY = baseY + floorY + 3.9;
         colliders.push(
           {
             minX: x + stair2MaxLx + 0.05,
@@ -2701,7 +3118,7 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
 
         fg.visible = false;
         bGroup.add(fg);
-        skyFloorGroups.push({ minY: floorY - 1.0, group: fg });
+        skyFloorGroups.push({ minY: baseY + floorY - 1.0, group: fg });
       };
 
       buildUpperFloor(4.0, 2);
@@ -2774,12 +3191,12 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
 
     // Register 5 physical outer wall colliders + ground-floor vehicle blocker + upper-floor front glass collider
     colliders.push(
-      { minX: x - w / 2, maxX: x + w / 2, minZ: z - d / 2, maxZ: z - d / 2 + wallT, height: h, kind: 'building' },
-      { minX: x - w / 2, maxX: x - w / 2 + wallT, minZ: z - d / 2, maxZ: z + d / 2, height: h, kind: 'building' },
-      { minX: x + w / 2 - wallT, maxX: x + w / 2, minZ: z - d / 2, maxZ: z + d / 2, height: h, kind: 'building' },
-      { minX: x - w / 2, maxX: x - doorW / 2, minZ: z + d / 2 - wallT, maxZ: z + d / 2, height: h, kind: 'building' },
-      { minX: x + doorW / 2, maxX: x + w / 2, minZ: z + d / 2 - wallT, maxZ: z + d / 2, height: h, kind: 'building' },
-      { minX: x - doorW / 2, maxX: x + doorW / 2, minZ: z + d / 2 - wallT, maxZ: z + d / 2, height: gfH, minY: 0, maxY: gfH, kind: 'vehicleOnly' }
+      { minX: x - w / 2, maxX: x + w / 2, minZ: z - d / 2, maxZ: z - d / 2 + wallT, height: baseY + h, minY: baseY - 1.5, maxY: baseY + h, kind: 'building' },
+      { minX: x - w / 2, maxX: x - w / 2 + wallT, minZ: z - d / 2, maxZ: z + d / 2, height: baseY + h, minY: baseY - 1.5, maxY: baseY + h, kind: 'building' },
+      { minX: x + w / 2 - wallT, maxX: x + w / 2, minZ: z - d / 2, maxZ: z + d / 2, height: baseY + h, minY: baseY - 1.5, maxY: baseY + h, kind: 'building' },
+      { minX: x - w / 2, maxX: x - doorW / 2, minZ: z + d / 2 - wallT, maxZ: z + d / 2, height: baseY + h, minY: baseY - 1.5, maxY: baseY + h, kind: 'building' },
+      { minX: x + doorW / 2, maxX: x + w / 2, minZ: z + d / 2 - wallT, maxZ: z + d / 2, height: baseY + h, minY: baseY - 1.5, maxY: baseY + h, kind: 'building' },
+      { minX: x - doorW / 2, maxX: x + doorW / 2, minZ: z + d / 2 - wallT, maxZ: z + d / 2, height: baseY + gfH, minY: baseY - 1.0, maxY: baseY + gfH, kind: 'vehicleOnly' }
     );
     if (style === 'skyscraper') {
       colliders.push({
@@ -2787,9 +3204,9 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
         maxX: x + doorW / 2,
         minZ: z + d / 2 - wallT,
         maxZ: z + d / 2,
-        height: h,
-        minY: gfH,
-        maxY: h,
+        height: baseY + h,
+        minY: baseY + gfH,
+        maxY: baseY + h,
         kind: 'building',
       });
     }
@@ -2828,7 +3245,7 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
   addEnterableBuilding(18, -16, 16, 14, 9.5, 'commercial', 'Барбершоп Old Reece', 0x06b6d4, 'barber');
   addEnterableBuilding(-16, 16, 18, 16, 10.5, 'commercial', 'Одежда Binco', 0xa855f7, 'clothing');
   addEnterableBuilding(18, 16, 20, 20, 28, 'skyscraper', 'Отель Пальма');
-  addEnterableBuilding(-96, -16, 22, 20, 14, 'commercial', 'Клуб Бульвар', 0x10b981);
+  addEnterableBuilding(-96, -16, 22, 20, 14, 'commercial', 'Качалка Titan', 0xf59e0b, 'gym');
   addEnterableBuilding(-64, 16, 20, 18, 11, 'commercial', 'Амуниция Центр', 0xf97316, 'weapons');
 
   // Grove Heights Residential
@@ -2853,7 +3270,7 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
   // Iconic neon sign on Mark's Car Wash so players spot it easily from downtown streets
   const washSignMat = new THREE.MeshBasicMaterial({ map: createSignTexture('АВТОМОЙКА', '#06b6d4', '#083344') });
   const washSign = new THREE.Mesh(new THREE.BoxGeometry(10.5, 2.2, 0.45), washSignMat);
-  washSign.position.set(-147, 13.4, 0);
+  washSign.position.set(-147, terrainHeightAt(-156, 0) + 13.4, 0);
   washSign.rotation.y = Math.PI / 2;
   group.add(washSign);
   addEnterableBuilding(-156, 80, 16, 20, 7.5, 'house', 'Бунгало Запад');
@@ -2883,10 +3300,11 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
 
   // Region 5: Beverly Woods (Wealthy White Villa Suburb & Luxury Estates, NW Highlands)
   const addPool = (px: number, pz: number) => {
+    const py = terrainHeightAt(px, pz);
     const pRim = new THREE.Mesh(new THREE.BoxGeometry(10, 0.16, 6), pillowMat);
-    pRim.position.set(px, 0.08, pz);
+    pRim.position.set(px, py + 0.08, pz);
     const pWat = new THREE.Mesh(new THREE.BoxGeometry(9.2, 0.18, 5.2), waterMat);
-    pWat.position.set(px, 0.09, pz);
+    pWat.position.set(px, py + 0.09, pz);
     group.add(pRim, pWat);
   };
   addEnterableBuilding(-650, -640, 20, 16, 8.5, 'house', 'Белая Вилла №1');
@@ -2933,6 +3351,13 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
   addEnterableBuilding(-80, -490, 17, 14, 8.8, 'commercial', 'Деревенская Лавка', 0x22c55e, 'food');
   addEnterableBuilding(80, -490, 16, 13, 8.5, 'commercial', 'Сельская Цирюльня', 0x06b6d4, 'barber');
 
+  // Detailed Grocery Stores («Продуктовые магазины 24/7» across all major island districts!)
+  addEnterableBuilding(-16, 160, 14, 12, 8.2, 'commercial', 'Пальма Фреш 24/7', 0x10b981, 'grocery');
+  addEnterableBuilding(274, -158, 16, 14, 8.5, 'commercial', 'Маркет Бэйсайд', 0x10b981, 'grocery');
+  addEnterableBuilding(410, -256, 16, 12, 9.0, 'commercial', 'Супермаркет Нео', 0x10b981, 'grocery');
+  addEnterableBuilding(-110, 510, 16, 14, 8.2, 'commercial', 'Гастроном Юг', 0x10b981, 'grocery');
+  addEnterableBuilding(-380, -256, 16, 12, 8.8, 'commercial', 'Эко-Маркет Верде', 0x10b981, 'grocery');
+
   // Hay Bales around Village Farms
   const hayMat = new THREE.MeshStandardMaterial({ color: 0xeab308, roughness: 0.92 });
   const hayGeo = new THREE.CylinderGeometry(0.9, 0.9, 1.4, 12);
@@ -2951,8 +3376,9 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
   const rampMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.55, metalness: 0.15 });
   const rampSideMat = new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.7 });
   const addRamp = (x: number, z: number, width: number, length: number, height: number, yaw: number) => {
+    const baseY = terrainHeightAt(x, z);
     const rGroup = new THREE.Group();
-    rGroup.position.set(x, 0, z);
+    rGroup.position.set(x, baseY, z);
     rGroup.rotation.y = yaw;
 
     const shape = new THREE.Shape();
@@ -2970,13 +3396,160 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
     rGroup.add(rampMesh);
     group.add(rGroup);
 
-    ramps.push({ x, z, width, length, height, yaw });
+    ramps.push({ x, z, width, length, height, yaw, baseY });
   };
 
-  addRamp(-40, 20, 6.5, 11, 2.6, 0);
-  addRamp(40, -75, 6.5, 11, 2.8, Math.PI);
+  // Beachfront promenade stunt ramp + countryside dirt stunt jumps!
   addRamp(18, 146, 7.5, 12, 3.0, Math.PI / 2);
-  addRamp(-90, 146, 7.5, 12, 3.0, -Math.PI / 2);
+  addRamp(-1280, -320, 8.0, 13, 2.8, 0);
+  addRamp(-420, 1120, 8.0, 13, 2.8, Math.PI / 2);
+
+  // === Beachfront Skate Park «Скейт-парк Санта-Пальма» (x: -104..-56, z: 142..182, zero road overlap!) ===
+  {
+    const spX = -80;
+    const spZ = 162;
+    const spBaseY = terrainHeightAt(spX, spZ);
+    const spGroup = new THREE.Group();
+    spGroup.position.set(0, spBaseY, 0);
+    const concreteMat = new THREE.MeshStandardMaterial({ color: 0xd4d4d8, roughness: 0.78, metalness: 0.04 });
+    const apronMat = new THREE.MeshStandardMaterial({ color: 0x0ea5e9, roughness: 0.55, metalness: 0.12 });
+    const copingMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.35, metalness: 0.5 });
+    const railMat = new THREE.MeshStandardMaterial({ color: 0x22d3ee, roughness: 0.25, metalness: 0.8 });
+    const wallMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.7 });
+    const deckWoodMat = new THREE.MeshStandardMaterial({ color: 0xe4e4e7, roughness: 0.65 });
+
+    // Main concrete slab
+    const slab = new THREE.Mesh(new THREE.BoxGeometry(48, 0.22, 40), concreteMat);
+    slab.position.set(spX, 0.08, spZ);
+    slab.receiveShadow = true;
+    spGroup.add(slab);
+
+    // Colorful perimeter curb stripe
+    const northStripe = new THREE.Mesh(new THREE.BoxGeometry(48, 0.26, 0.65), apronMat);
+    northStripe.position.set(spX, 0.1, spZ - 19.7);
+    const southStripe = new THREE.Mesh(new THREE.BoxGeometry(48, 0.26, 0.65), apronMat);
+    southStripe.position.set(spX, 0.1, spZ + 19.7);
+    const westStripe = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.26, 40), apronMat);
+    westStripe.position.set(spX - 23.7, 0.1, spZ);
+    const eastStripe = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.26, 40), apronMat);
+    eastStripe.position.set(spX + 23.7, 0.1, spZ);
+    spGroup.add(northStripe, southStripe, westStripe, eastStripe);
+
+    // Center painted skate court ring
+    const courtLine = new THREE.Mesh(new THREE.RingGeometry(4.6, 5.1, 32), apronMat);
+    courtLine.rotation.x = -Math.PI / 2;
+    courtLine.position.set(spX, 0.205, spZ + 11.5);
+    spGroup.add(courtLine);
+
+    // Entrance Arch Sign facing boulevard z=120
+    const archPillarGeo = new THREE.BoxGeometry(0.7, 5.2, 0.7);
+    const leftP = new THREE.Mesh(archPillarGeo, wallMat);
+    leftP.position.set(spX - 5.2, 2.6, spZ - 19.2);
+    leftP.castShadow = true;
+    const rightP = new THREE.Mesh(archPillarGeo, wallMat);
+    rightP.position.set(spX + 5.2, 2.6, spZ - 19.2);
+    rightP.castShadow = true;
+    const signTex = createSignTexture('СКЕЙТ-ПАРК · СКЕЙТЫ', '#0284c7', '#fef08a');
+    const signBoard = new THREE.Mesh(
+      new THREE.BoxGeometry(11.6, 1.45, 0.48),
+      new THREE.MeshBasicMaterial({ map: signTex })
+    );
+    signBoard.position.set(spX, 5.15, spZ - 19.2);
+    spGroup.add(leftP, rightP, signBoard);
+    colliders.push(
+      { minX: spX - 5.55, maxX: spX - 4.85, minZ: spZ - 19.55, maxZ: spZ - 18.85, height: spBaseY + 5.2, minY: spBaseY, maxY: spBaseY + 5.2, kind: 'prop' },
+      { minX: spX + 4.85, maxX: spX + 5.55, minZ: spZ - 19.55, maxZ: spZ - 18.85, height: spBaseY + 5.2, minY: spBaseY, maxY: spBaseY + 5.2, kind: 'prop' }
+    );
+
+    // Graffiti accent corner walls
+    const artA = createSignTexture('LOS PALMA SKATE', '#be185d', '#fde047');
+    const artB = createSignTexture('OLLIE · GRIND', '#0f766e', '#f8fafc');
+    const wallW = new THREE.Mesh(new THREE.BoxGeometry(9.5, 2.8, 0.55), new THREE.MeshBasicMaterial({ map: artA }));
+    wallW.position.set(spX - 18.6, 1.4, spZ - 19.3);
+    const wallE = new THREE.Mesh(new THREE.BoxGeometry(9.5, 2.8, 0.55), new THREE.MeshBasicMaterial({ map: artB }));
+    wallE.position.set(spX + 18.6, 1.4, spZ - 19.3);
+    spGroup.add(wallW, wallE);
+    colliders.push(
+      { minX: spX - 23.35, maxX: spX - 13.85, minZ: spZ - 19.6, maxZ: spZ - 19.0, height: spBaseY + 2.8, minY: spBaseY, maxY: spBaseY + 2.8, kind: 'prop' },
+      { minX: spX + 13.85, maxX: spX + 23.35, minZ: spZ - 19.6, maxZ: spZ - 19.0, height: spBaseY + 2.8, minY: spBaseY, maxY: spBaseY + 2.8, kind: 'prop' }
+    );
+
+    // West & East Facing Quarter-Pipes / Launch Ramps (rideable!)
+    addRamp(-96, 162, 10, 9, 2.4, Math.PI / 2); // facing East +X
+    addRamp(-64, 162, 10, 9, 2.4, -Math.PI / 2); // facing West -X
+    // Coping decks behind quarter-pipes
+    const qDeckW = new THREE.Mesh(new THREE.BoxGeometry(3.0, 2.4, 10.1), deckWoodMat);
+    qDeckW.position.set(-101.9, 1.2, 162);
+    qDeckW.castShadow = true;
+    const qDeckE = new THREE.Mesh(new THREE.BoxGeometry(3.0, 2.4, 10.1), deckWoodMat);
+    qDeckE.position.set(-58.1, 1.2, 162);
+    qDeckE.castShadow = true;
+    const copingW = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 10.2, 8), copingMat);
+    copingW.rotation.x = Math.PI / 2;
+    copingW.position.set(-91.5, 2.4, 162);
+    const copingE = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 10.2, 8), copingMat);
+    copingE.rotation.x = Math.PI / 2;
+    copingE.position.set(-68.5, 2.4, 162);
+    spGroup.add(qDeckW, qDeckE, copingW, copingE);
+
+    // Center Funbox (up-ramp -> flat tabletop -> down-ramp)
+    addRamp(-80, 152, 8.5, 6.0, 1.5, 0); // rises toward +Z
+    addRamp(-80, 164, 8.5, 6.0, 1.5, Math.PI); // rises toward -Z
+    const funboxTop = new THREE.Mesh(new THREE.BoxGeometry(8.5, 1.5, 6.0), deckWoodMat);
+    funboxTop.position.set(-80, 0.75, 158);
+    funboxTop.castShadow = true;
+    funboxTop.receiveShadow = true;
+    spGroup.add(funboxTop);
+    const funTrim = new THREE.Mesh(new THREE.BoxGeometry(8.62, 0.16, 6.12), copingMat);
+    funTrim.position.set(-80, 1.44, 158);
+    spGroup.add(funTrim);
+
+    // South Bank Ramp
+    addRamp(-72, 174, 8.0, 6.5, 1.8, Math.PI);
+
+    // Tubular Grind Rails (low rails skaters can pop over/alongside)
+    const addGrindRail = (rx: number, rz: number, len: number, rotY = 0) => {
+      const rg = new THREE.Group();
+      rg.position.set(rx, 0.18, rz);
+      rg.rotation.y = rotY;
+      const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, len, 10), railMat);
+      bar.rotation.z = Math.PI / 2;
+      bar.position.y = 0.62;
+      bar.castShadow = true;
+      const legGeo = new THREE.CylinderGeometry(0.055, 0.065, 0.62, 8);
+      const l1 = new THREE.Mesh(legGeo, wallMat);
+      l1.position.set(-len * 0.4, 0.31, 0);
+      const l2 = new THREE.Mesh(legGeo, wallMat);
+      l2.position.set(len * 0.4, 0.31, 0);
+      rg.add(bar, l1, l2);
+      spGroup.add(rg);
+    };
+    addGrindRail(-80, 158, 7.6, Math.PI / 2); // rail along funbox deck
+    addGrindRail(-90, 174, 6.8, 0);
+    addGrindRail(-80, 146.2, 6.2, 0);
+
+    // Skate Park Bench seating on the ocean edge
+    for (const bx of [-95, -65]) {
+      const bench = new THREE.Mesh(new THREE.BoxGeometry(4.2, 0.48, 0.85), wallMat);
+      bench.position.set(bx, 0.42, 179.4);
+      bench.castShadow = true;
+      spGroup.add(bench);
+      colliders.push({ minX: bx - 2.1, maxX: bx + 2.1, minZ: 178.95, maxZ: 179.85, height: 0.9, kind: 'prop' });
+    }
+
+    // Bright floodlight poles at corners
+    const poleMat = new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.6, roughness: 0.4 });
+    const lampMat = new THREE.MeshBasicMaterial({ color: 0xfef9c3 });
+    for (const [lx, lz] of [[-102, 144], [-58, 144], [-102, 180], [-58, 180]]) {
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, 7.2, 8), poleMat);
+      pole.position.set(lx, 3.6, lz);
+      const lamp = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.32, 0.6), lampMat);
+      lamp.position.set(lx, 7.25, lz);
+      spGroup.add(pole, lamp);
+    }
+
+    group.add(spGroup);
+  }
 
   // 6. Multi-tier Instanced Palm Trees + Countryside Pine/Oak Trees across the 10x Island
   const palmLocations: [number, number][] = [];
@@ -3015,7 +3588,8 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
   const color = new THREE.Color();
   palmLocations.forEach(([px, pz], idx) => {
     const scale = 0.85 + ((idx * 37) % 30) / 100;
-    dummy.position.set(px, 0, pz);
+    const ty = terrainHeightAt(px, pz) - 0.12;
+    dummy.position.set(px, ty, pz);
     dummy.rotation.set(0, (idx * 1.1) % (Math.PI * 2), ((idx % 3) - 1) * 0.04);
     dummy.scale.set(scale, scale, scale);
     dummy.updateMatrix();
@@ -3034,7 +3608,9 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
       maxX: px + 0.5,
       minZ: pz - 0.5,
       maxZ: pz + 0.5,
-      height: 8,
+      height: ty + 8,
+      minY: ty - 1,
+      maxY: ty + 8,
       kind: 'prop',
     });
   });
@@ -3061,13 +3637,14 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
     pineCoords.length
   );
   pineCoords.forEach(([px, pz], idx) => {
-    dummy.position.set(px, 0, pz);
+    const ty = terrainHeightAt(px, pz) - 0.12;
+    dummy.position.set(px, ty, pz);
     dummy.rotation.set(0, idx * 0.7, 0);
     dummy.scale.setScalar(0.95 + (idx % 3) * 0.15);
     dummy.updateMatrix();
     pineTrunkInst.setMatrixAt(idx, dummy.matrix);
     pineTopInst.setMatrixAt(idx, dummy.matrix);
-    colliders.push({ minX: px - 0.5, maxX: px + 0.5, minZ: pz - 0.5, maxZ: pz + 0.5, height: 8, kind: 'prop' });
+    colliders.push({ minX: px - 0.5, maxX: px + 0.5, minZ: pz - 0.5, maxZ: pz + 0.5, height: ty + 8, minY: ty - 1, maxY: ty + 8, kind: 'prop' });
   });
   pineTrunkInst.computeBoundingSphere();
   pineTopInst.computeBoundingSphere();
@@ -3140,7 +3717,8 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
   const lampPosts: LampPost[] = [];
   lampSpecs.forEach(({ x: lx, z: lz, armDirX, armDirZ }) => {
     const lGroup = new THREE.Group();
-    lGroup.position.set(lx, 0, lz);
+    const ly = terrainHeightAt(lx, lz);
+    lGroup.position.set(lx, ly, lz);
     const poleMesh = new THREE.Mesh(poleGeo, poleMat);
 
     const arm = new THREE.Mesh(armGeo, poleMat);
@@ -3161,7 +3739,7 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
 
     const poolMesh = new THREE.Mesh(poolGeo, streetLampPoolMat);
     poolMesh.rotation.x = -Math.PI / 2;
-    poolMesh.position.set(bulbX, 0.085, bulbZ);
+    poolMesh.position.set(bulbX, terrainHeightAt(bulbX, bulbZ) + 0.11, bulbZ);
     poolMesh.visible = false;
     group.add(poolMesh);
 
@@ -3210,8 +3788,9 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
     armDirX: number,
     armDirZ: number
   ) => {
+    const sy = terrainHeightAt(cx, cz);
     const sg = new THREE.Group();
-    sg.position.set(cx, 0, cz);
+    sg.position.set(cx, sy, cz);
     const post = new THREE.Mesh(signalPostGeo, poleMat);
     sg.add(post);
 
@@ -3244,7 +3823,7 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
 
     sg.add(head);
     group.add(sg);
-    colliders.push({ minX: cx - 0.35, maxX: cx + 0.35, minZ: cz - 0.35, maxZ: cz + 0.35, height: 5.2, kind: 'prop' });
+    colliders.push({ minX: cx - 0.35, maxX: cx + 0.35, minZ: cz - 0.35, maxZ: cz + 0.35, height: sy + 5.2, minY: sy, maxY: sy + 5.2, kind: 'prop' });
   };
 
   for (const rx of ROAD_COORDS) {
@@ -3391,10 +3970,11 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
     const chevronGeo = new THREE.BoxGeometry(2.6, 1.0, 0.14);
 
     const placeSign = (x: number, z: number, rotY: number, mat: THREE.Material) => {
+      const sy = terrainHeightAt(x, z);
       const p = new THREE.Mesh(signPoleGeo, poleMat);
-      p.position.set(x, 0, z);
+      p.position.set(x, sy, z);
       const b = new THREE.Mesh(signBoardGeo, mat);
-      b.position.set(x, 3.1, z);
+      b.position.set(x, sy + 3.1, z);
       b.rotation.y = rotY;
       group.add(p, b);
     };
@@ -3448,23 +4028,24 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
       [-896, 856, (Math.PI * 3) / 4],
       [896, 856, (-Math.PI * 3) / 4],
     ]) {
+      const cy = terrainHeightAt(cx, cz);
       const sign = new THREE.Mesh(chevronGeo, chevronMat);
-      sign.position.set(cx, 2.2, cz);
+      sign.position.set(cx, cy + 2.2, cz);
       sign.rotation.y = ang;
       const post = new THREE.Mesh(signPoleGeo, poleMat);
       post.scale.set(1.2, 0.85, 1.2);
-      post.position.set(cx, 0, cz);
+      post.position.set(cx, cy, cz);
       const barrier = new THREE.Mesh(new THREE.BoxGeometry(12, 0.9, 0.45), cornerGuardMat);
-      barrier.position.set(cx * 1.001, 0.65, cz * 1.001);
+      barrier.position.set(cx * 1.001, cy + 0.65, cz * 1.001);
       barrier.rotation.y = ang;
       group.add(sign, post, barrier);
-      colliders.push({ minX: cx - 3.5, maxX: cx + 3.5, minZ: cz - 3.5, maxZ: cz + 3.5, height: 2.0, kind: 'building' });
+      colliders.push({ minX: cx - 3.5, maxX: cx + 3.5, minZ: cz - 3.5, maxZ: cz + 3.5, height: cy + 2.0, minY: cy - 1, maxY: cy + 2.0, kind: 'building' });
     }
 
     // Overhead Green Highway Direction Gantries pointing to key Los Palma districts!
     const makeGantry = (gx: number, gz: number, rotY: number, text: string) => {
       const g = new THREE.Group();
-      g.position.set(gx, 0, gz);
+      g.position.set(gx, terrainHeightAt(gx, gz), gz);
       g.rotation.y = rotY;
       const pL = new THREE.Mesh(new THREE.BoxGeometry(0.6, 8.2, 0.6), poleMat);
       pL.position.set(-13.5, 4.1, 0);
@@ -3515,11 +4096,11 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
     // Village Lake ("Озеро Тихие Пруды") — keep wooden fishing pier dry!
     if (x >= -437 && x <= -418 && Math.abs(z - 540) < 2.4) return false;
     if (Math.hypot(x + 460, z - 540) < 39) return true;
-    // Far Ocean surrounding main island & East Factory island
-    const onMainNorth = x >= -1178 && x <= 1178 && z >= -1118 && z <= 202;
-    const onWestPen = x >= -1178 && x <= -155 && z >= 200 && z <= 1118;
-    const onEastPen = x >= 278 && x <= 1178 && z >= 200 && z <= 1118;
-    const onSouthShore = x >= -157 && x <= 280 && z >= 358 && z <= 1118;
+    // Far Ocean surrounding expanded main island & East Factory island
+    const onMainNorth = x >= -1458 && x <= 1178 && z >= -1398 && z <= 202;
+    const onWestPen = x >= -1458 && x <= -155 && z >= 200 && z <= 1398;
+    const onEastPen = x >= 278 && x <= 1178 && z >= 200 && z <= 1398;
+    const onSouthShore = x >= -157 && x <= 280 && z >= 358 && z <= 1398;
     const onFactoryIsland = x >= 1260 && x <= 1910 && z >= -370 && z <= 250;
     return !(onMainNorth || onWestPen || onEastPen || onSouthShore || onFactoryIsland);
   };
@@ -3546,13 +4127,14 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
     if (x > 1260) return 'Промзона «Заводы»';
     if (x >= 880 && x <= 1260 && Math.abs(z + 120) < 35) return 'Восточная автомагистраль';
     if (Math.abs(x - 40) < 12 && z >= 185 && z <= 375) return 'Мост через бухту Санта-Пальма';
+    if (x < -1180 || z < -990 || z > 1020) return 'Бездорожье и глухие леса';
     if (x < -898 && z < -390 && z > -820) return 'Западная ферма «Урожай»';
-    if (x < -898 && z >= -390) return 'Лесной массив «Кедровый бор»';
+    if (x < -898 && z >= -390) return 'Лесной массив «Кедровый бор и луга»';
     if (x < -290 && z < -280) return 'Беверли-Вудс (Богатые виллы)';
     if (x > 290 && z < -220) return 'Мегаполис Нео-Сити Ист';
-    if (z < -858 && x > -900 && x < 900) return 'Северный хвойный лес';
-    if (z > 858 && x > -900 && x < 900) return 'Южный лесной массив';
-    if (x > 898 && z > 200) return 'Восточный бор';
+    if (z < -858 && x > -900 && x < 900) return 'Северный бор и луга';
+    if (z > 858 && x > -900 && x < 900) return 'Южные леса и луга';
+    if (x > 898 && z > 200) return 'Восточный бор и луга';
     if (x < -570 && z > 430 && z < 835) return 'Ферма «Солнечный луг»';
     if (x < -310 && z > 300) return 'Деревня Тихие Пруды';
     if (x >= -305 && x <= -130 && z < -575 && z > -830) return 'Северная ферма «Ольховка»';
@@ -3565,6 +4147,7 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
     if (x < -260 && z >= -260 && z <= 280) return 'Сан-Верде Уэст';
     if (x < -140 && z < -45) return 'Город Сан-Верде';
     if (x > 140 && z < -45) return 'Городок Бэйсайд';
+    if (x >= -106 && x <= -54 && z >= 140 && z <= 185) return 'Скейт-парк Санта-Пальма';
     if (z > 125 && z <= 360) return 'Бухта Санта-Пальма';
     if (Math.abs(x) > 840 || Math.abs(z) > 810) return 'Кольцевая магистраль';
     if (x >= -38 && x <= 38 && z >= 42 && z <= 122) return 'Центральный Парк';
@@ -3573,6 +4156,8 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
     if (z < -18) return 'Мегаполис Лос-Пальма';
     return 'Центр Лос-Пальма';
   };
+
+  const spBaseY = terrainHeightAt(-80, 162);
 
   const groundHeightAt = (x: number, z: number, currentY = 0): number => {
     for (const r of ramps) {
@@ -3584,14 +4169,19 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
       const lz = dx * sin + dz * cos;
       if (Math.abs(lx) <= r.width * 0.5 && Math.abs(lz) <= r.length * 0.5) {
         const t = (lz + r.length * 0.5) / r.length;
-        return Math.max(0, t * r.height);
+        return r.baseY + Math.max(0, t * r.height);
       }
     }
+    // Skate Park center funbox tabletop deck
+    if (x >= -84.25 && x <= -75.75 && z >= 155 && z <= 161) return spBaseY + 1.5;
+    // Skate Park concrete deck slab
+    if (x >= -104 && x <= -56 && z >= 142 && z <= 182) return spBaseY + 0.19;
 
-    // Walkable Skyscraper Interior Stairs & Apartment Floors (Floor 1 = 0, Floor 2 = 4.0, Floor 3 = 8.0)
+    // Walkable Skyscraper Interior Stairs & Apartment Floors (Floor 1 = by, Floor 2 = by+4.0, Floor 3 = by+8.0)
     for (const b of buildings) {
       if (!b.isSkyscraper) continue;
       if (x >= b.minX && x <= b.maxX && z >= b.minZ && z <= b.maxZ) {
+        const by = b.group.position.y;
         if (b.stairs) {
           for (const st of b.stairs) {
             if (x >= st.minX && x <= st.maxX && z >= st.minZ && z <= st.maxZ) {
@@ -3610,15 +4200,15 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
           z >= b.stairCutout.minZ &&
           z <= b.stairCutout.maxZ;
         if (!inCutout) {
-          if (currentY >= 6.9) return 8.0;
-          if (currentY >= 2.9) return 4.0;
+          if (currentY >= by + 6.9) return by + 8.0;
+          if (currentY >= by + 2.9) return by + 4.0;
         }
-        return 0;
+        return by;
       }
     }
 
     if (z > 195 && z < 274 && Math.abs(x) < 7) return 0.7;
-    if (x >= -437 && x <= -418 && Math.abs(z - 540) < 2.4) return 0.6;
+    if (x >= -437 && x <= -418 && Math.abs(z - 540) < 2.4) return terrainHeightAt(-422, 540) + 0.55;
     if (x > 246 && x < 304 && Math.abs(z + 100) < 5.5) return 0.7;
     // Grand Bay Highway Bridge at x = 40 (seamless sloped ramps at z=162..185 and z=375..398 matching rendered bridge!)
     if (Math.abs(x - 40) < 11.0 && z >= 162 && z <= 398) {
@@ -3633,11 +4223,9 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
       return 4.2;
     }
     if (x > 165 && x < 238 && z > 216 && z < 268) return 0.25;
-    // Gentle scenic highway elevation rolling near outer North hills
-    if (Math.abs(z + 560) < 14 && Math.abs(x) < 820) {
-      return 0.184 + Math.max(0, Math.sin((x + 820) * 0.008) * 0.85);
-    }
-    // Exact road/highway/avenue/street/sidewalk surface elevation so vehicle tires NEVER sink into asphalt!
+
+    const baseH = terrainHeightAt(x, z);
+    // Exact road/highway/avenue/street/sidewalk surface elevation above terrainHeightAt!
     let bestY = 0;
     for (let i = 0; i < ROAD_SEGMENTS.length; i++) {
       const seg = ROAD_SEGMENTS[i];
@@ -3663,7 +4251,7 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
         if (swY > bestY) bestY = swY;
       }
     }
-    return bestY;
+    return baseH + bestY;
   };
 
   // True stunt ramp detector so bridges/piers NEVER falsely launch cars into the sky!
@@ -3765,7 +4353,7 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
       return true;
     };
 
-    const reserve = (cx: number, cz: number, hw: number, hd: number, h: number, solid = true) => {
+    const reserve = (cx: number, cz: number, hw: number, hd: number, h: number, solid = true, baseY = 0) => {
       placedRects.push({ minX: cx - hw, maxX: cx + hw, minZ: cz - hd, maxZ: cz + hd });
       if (solid) {
         colliders.push({
@@ -3773,63 +4361,249 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
           maxX: cx + hw,
           minZ: cz - hd,
           maxZ: cz + hd,
-          height: h,
+          height: baseY + h,
+          minY: baseY - 2.0,
+          maxY: baseY + h,
           kind: 'building',
         });
       }
     };
 
-    // === Full City Infrastructure Landmarks (Gas Stations, Parking Lots, Courts, Bus Stops) ===
-    const gasCanopyMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.45 });
-    const gasTrimRed = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.4 });
-    const gasTrimBlue = new THREE.MeshStandardMaterial({ color: 0x0284c7, roughness: 0.4 });
+    // === Full City Infrastructure Landmarks (Hospitals, Detailed Gas Stations, Courts, Bus Stops) ===
+
     const asphaltLotMat = new THREE.MeshStandardMaterial({ color: 0x262a31, roughness: 0.88 });
     const courtFloorMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.85 });
     const courtLineMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.7 });
     const shelterGlassMat = new THREE.MeshStandardMaterial({ color: 0x7dd3fc, transparent: true, opacity: 0.45, roughness: 0.15 });
     const woodBenchMat = new THREE.MeshStandardMaterial({ color: 0x92400e, roughness: 0.8 });
 
-    const addGasStation = (gx: number, gz: number, blue = false) => {
-      if (!isClear(gx, gz, 13, 10, 1.0)) return;
-      const g = new THREE.Group();
-      g.position.set(gx, 0, gz);
-      const pad = new THREE.Mesh(new THREE.BoxGeometry(24, 0.12, 18), asphaltLotMat);
-      pad.position.y = 0.06;
-      pad.receiveShadow = true;
-      const roof = new THREE.Mesh(new THREE.BoxGeometry(16, 0.7, 9), gasCanopyMat);
-      roof.position.set(0, 5.2, 2);
-      roof.castShadow = true;
-      const band = new THREE.Mesh(new THREE.BoxGeometry(16.3, 0.9, 9.3), blue ? gasTrimBlue : gasTrimRed);
-      band.position.set(0, 5.3, 2);
-      for (const px of [-5.8, 0, 5.8]) {
-        const col = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.32, 5.2, 8), gasCanopyMat);
-        col.position.set(px, 2.6, 2);
-        const pump = new THREE.Mesh(new THREE.BoxGeometry(0.9, 1.5, 0.7), blue ? gasTrimBlue : gasTrimRed);
-        pump.position.set(px, 0.85, 0.6);
-        g.add(col, pump);
+    const hospWallMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.42 });
+    const hospTrimMat = new THREE.MeshStandardMaterial({ color: 0x0284c7, roughness: 0.45 });
+    const hospRedMat = new THREE.MeshStandardMaterial({ color: 0xdc2626, emissive: 0xef4444, emissiveIntensity: 0.55 });
+    const hospGlassMat = new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.1, metalness: 0.65, transparent: true, opacity: 0.72 });
+
+    const addHospital = (hx: number, hz: number, name: string) => {
+      if (!isClear(hx, hz, 14, 11, 0.8)) return;
+      const baseY = terrainHeightAt(hx, hz);
+      const hg = new THREE.Group();
+      hg.position.set(hx, baseY, hz);
+
+      const plaza = new THREE.Mesh(new THREE.BoxGeometry(26, 0.36, 20), asphaltLotMat);
+      plaza.position.y = -0.14;
+      plaza.receiveShadow = true;
+
+      const mainWing = new THREE.Mesh(new THREE.BoxGeometry(22, 9.6, 12), hospWallMat);
+      mainWing.position.set(0, 4.8, -1.5);
+      mainWing.castShadow = true;
+      mainWing.receiveShadow = true;
+
+      const topBelt = new THREE.Mesh(new THREE.BoxGeometry(22.3, 0.8, 12.3), hospTrimMat);
+      topBelt.position.set(0, 9.1, -1.5);
+
+      const lobbyGlass = new THREE.Mesh(new THREE.BoxGeometry(8.5, 3.6, 0.4), hospGlassMat);
+      lobbyGlass.position.set(0, 1.85, 4.6);
+
+      const erCanopy = new THREE.Mesh(new THREE.BoxGeometry(10.5, 0.5, 5.2), hospWallMat);
+      erCanopy.position.set(0, 4.1, 6.8);
+      erCanopy.castShadow = true;
+      const erStripe = new THREE.Mesh(new THREE.BoxGeometry(10.7, 0.35, 5.4), hospRedMat);
+      erStripe.position.set(0, 4.35, 6.8);
+      for (const px of [-4.6, 4.6]) {
+        const pillar = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.28, 4.1, 8), hospWallMat);
+        pillar.position.set(px, 2.05, 8.9);
+        hg.add(pillar);
       }
-      const shop = new THREE.Mesh(new THREE.BoxGeometry(12, 3.8, 6), gasCanopyMat);
-      shop.position.set(0, 1.9, -5.5);
-      shop.castShadow = true;
-      g.add(pad, roof, band, shop);
-      group.add(g);
-      reserve(gx, gz - 5.5, 6, 3, 3.8, true);
-      placedRects.push({ minX: gx - 12, maxX: gx + 12, minZ: gz - 9, maxZ: gz + 9 });
+
+      // Glowing Medical Crosses on Front Facade & Canopy
+      const crossV = new THREE.Mesh(new THREE.BoxGeometry(0.62, 2.2, 0.25), hospRedMat);
+      crossV.position.set(0, 6.9, 4.62);
+      const crossH = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.62, 0.25), hospRedMat);
+      crossH.position.set(0, 6.9, 4.62);
+
+      const signTex = createSignTexture(`ГОСПИТАЛЬ · ${name.toUpperCase()}`, '#991b1b', '#ffffff');
+      const hospSign = new THREE.Mesh(new THREE.BoxGeometry(9.6, 1.2, 0.25), new THREE.MeshBasicMaterial({ map: signTex }));
+      hospSign.position.set(0, 4.95, 9.45);
+
+      // Rooftop Helipad "H"
+      const heliPad = new THREE.Mesh(new THREE.CylinderGeometry(3.4, 3.4, 0.14, 20), asphaltLotMat);
+      heliPad.position.set(0, 9.68, -1.5);
+      const hBarL = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.16, 2.8), hospRedMat);
+      hBarL.position.set(-0.9, 9.7, -1.5);
+      const hBarR = hBarL.clone();
+      hBarR.position.x = 0.9;
+      const hMid = new THREE.Mesh(new THREE.BoxGeometry(2.0, 0.16, 0.45), hospRedMat);
+      hMid.position.set(0, 9.7, -1.5);
+
+      // Glowing healing pad in front of ER entrance
+      const healRing = new THREE.Mesh(
+        new THREE.RingGeometry(1.1, 1.45, 24),
+        new THREE.MeshBasicMaterial({ color: 0xf43f5e, side: THREE.DoubleSide })
+      );
+      healRing.rotation.x = -Math.PI / 2;
+      healRing.position.set(0, 0.12, 7.2);
+
+      hg.add(plaza, mainWing, topBelt, lobbyGlass, erCanopy, erStripe, crossV, crossH, hospSign, heliPad, hBarL, hBarR, hMid, healRing);
+      group.add(hg);
+      reserve(hx, hz - 1.5, 11.2, 6.2, 9.6, true, baseY);
+      placedRects.push({ minX: hx - 13, maxX: hx + 13, minZ: hz - 10, maxZ: hz + 10 });
+      hospitals.push({
+        name,
+        x: hx,
+        z: hz,
+        entranceX: hx,
+        entranceZ: hz + 10.5,
+      });
     };
-    addGasStation(-160, 480, false);
-    addGasStation(280, 520, true);
-    addGasStation(-380, -150, false);
-    addGasStation(380, -150, true);
-    addGasStation(380, -250, false);
-    addGasStation(-160, -260, true);
+
+    addHospital(-266, 80, 'Центральный Госпиталь');
+    addHospital(252, 0, 'Клиника Сан-Марко');
+    addHospital(500, -372, 'Медцентр Нео-Сити');
+    addHospital(-555, -372, 'Клиника Беверли');
+    addHospital(-210, 530, 'Южный Госпиталь');
+
+    const gasCanopyMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.4 });
+    const gasTrimRed = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.38 });
+    const gasTrimBlue = new THREE.MeshStandardMaterial({ color: 0x0284c7, roughness: 0.38 });
+    const gasAccentYellow = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.4 });
+    const gasScreenMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, emissive: 0x38bdf8, emissiveIntensity: 0.65 });
+    const gasCanopyLightMat = new THREE.MeshBasicMaterial({ color: 0xfef9c3 });
+
+    const addGasStation = (gx: number, gz: number, name: string, blue = false) => {
+      if (!isClear(gx, gz, 13, 10, 0.8)) return;
+      const baseY = terrainHeightAt(gx, gz);
+      const trimMat = blue ? gasTrimBlue : gasTrimRed;
+      const g = new THREE.Group();
+      g.position.set(gx, baseY, gz);
+
+      // Concrete/asphalt forecourt + painted fuel lanes
+      const pad = new THREE.Mesh(new THREE.BoxGeometry(24, 0.7, 18), asphaltLotMat);
+      pad.position.y = -0.23;
+      pad.receiveShadow = true;
+      g.add(pad);
+
+      for (const lx of [-5.8, 0, 5.8]) {
+        const island = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.2, 4.4), gasCanopyMat);
+        island.position.set(lx, 0.12, 1.8);
+        g.add(island);
+      }
+
+      // Canopy Roof + Illuminated Branded Fascia + Ceiling LED Strips
+      const roof = new THREE.Mesh(new THREE.BoxGeometry(17.5, 0.65, 9.6), gasCanopyMat);
+      roof.position.set(0, 5.15, 1.8);
+      roof.castShadow = true;
+      const band = new THREE.Mesh(new THREE.BoxGeometry(17.8, 0.88, 9.9), trimMat);
+      band.position.set(0, 5.28, 1.8);
+      const brandTex = createSignTexture(
+        blue ? 'ЕВРОТОПЛИВО • АИ-95/98' : 'ПАЛЬМА ОЙЛ • АЗС 24/7',
+        blue ? '#0369a1' : '#b91c1c',
+        '#fef08a'
+      );
+      const canopySignF = new THREE.Mesh(new THREE.BoxGeometry(13.5, 0.82, 0.12), new THREE.MeshBasicMaterial({ map: brandTex }));
+      canopySignF.position.set(0, 5.28, 6.78);
+      g.add(roof, band, canopySignF);
+
+      const pumpPositions: { x: number; z: number }[] = [];
+      for (const px of [-5.8, 0, 5.8]) {
+        // Canopy column + ceiling light strip
+        const col = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.28, 5.1, 8), gasCanopyMat);
+        col.position.set(px, 2.55, 2.8);
+        const led = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.08, 0.9), gasCanopyLightMat);
+        led.position.set(px, 4.8, 1.8);
+
+        // Detailed Fuel Dispenser Unit (Body + Header + Digital Screen + Hose Loop + Protective Yellow Bollards)
+        const pumpBody = new THREE.Mesh(new THREE.BoxGeometry(0.95, 1.55, 0.68), gasCanopyMat);
+        pumpBody.position.set(px, 0.92, 0.9);
+        pumpBody.castShadow = true;
+        const pumpCap = new THREE.Mesh(new THREE.BoxGeometry(1.04, 0.34, 0.74), trimMat);
+        pumpCap.position.set(px, 1.84, 0.9);
+        const dispScreen = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.34, 0.72), gasScreenMat);
+        dispScreen.position.set(px, 1.38, 0.9);
+        const hoseL = new THREE.Mesh(new THREE.TorusGeometry(0.22, 0.035, 6, 12, Math.PI), gantrySteelMat);
+        hoseL.position.set(px - 0.5, 1.15, 0.9);
+        hoseL.rotation.z = Math.PI * 0.5;
+        const hoseR = hoseL.clone();
+        hoseR.position.x = px + 0.5;
+        hoseR.rotation.z = -Math.PI * 0.5;
+
+        const bollardF = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.9, 8), gasAccentYellow);
+        bollardF.position.set(px - 0.78, 0.55, 2.35);
+        const bollardB = bollardF.clone();
+        bollardB.position.set(px + 0.78, 0.55, 0.05);
+
+        // Illuminated Refuel Zone Ring on Forecourt
+        const fuelPad = new THREE.Mesh(
+          new THREE.RingGeometry(0.85, 1.05, 18),
+          new THREE.MeshBasicMaterial({ color: 0x38bdf8, side: THREE.DoubleSide })
+        );
+        fuelPad.rotation.x = -Math.PI / 2;
+        fuelPad.position.set(px, 0.15, 2.65);
+
+        g.add(col, led, pumpBody, pumpCap, dispScreen, hoseL, hoseR, bollardF, bollardB, fuelPad);
+        pumpPositions.push({ x: gx + px, z: gz + 2.4 });
+      }
+
+      // Tall Price Totem Pylon on Forecourt Corner
+      const totemPole = new THREE.Mesh(new THREE.BoxGeometry(1.45, 5.2, 0.38), trimMat);
+      totemPole.position.set(-10.4, 2.6, 5.8);
+      const priceTex = createSignTexture('95: $1.8  98: $2.2', '#0f172a', '#4ade80');
+      const priceFace = new THREE.Mesh(new THREE.BoxGeometry(1.3, 2.2, 0.42), new THREE.MeshBasicMaterial({ map: priceTex }));
+      priceFace.position.set(-10.4, 3.6, 5.8);
+      g.add(totemPole, priceFace);
+
+      // Detailed Convenience Kiosk («МАГАЗИН АЗС») with Glass Front, Cashier Counter & Drink Coolers
+      const kiosk = new THREE.Mesh(new THREE.BoxGeometry(12.2, 3.9, 6.2), gasCanopyMat);
+      kiosk.position.set(0, 1.95, -5.4);
+      kiosk.castShadow = true;
+      const kioskTrim = new THREE.Mesh(new THREE.BoxGeometry(12.5, 0.55, 6.5), trimMat);
+      kioskTrim.position.set(0, 3.95, -5.4);
+      const kioskGlass = new THREE.Mesh(new THREE.BoxGeometry(7.8, 2.2, 0.16), shelterGlassMat);
+      kioskGlass.position.set(0, 1.65, -2.26);
+      const kioskSignTex = createSignTexture('МАГАЗИН АЗС · КАССА 24/7', '#0f172a', '#fbbf24');
+      const kioskSign = new THREE.Mesh(new THREE.BoxGeometry(8.2, 0.85, 0.18), new THREE.MeshBasicMaterial({ map: kioskSignTex }));
+      kioskSign.position.set(0, 3.35, -2.22);
+      const clerkDesk = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.9, 0.7), trimMat);
+      clerkDesk.position.set(0, 0.55, -2.8);
+      const clerk = new THREE.Mesh(
+        new THREE.BoxGeometry(0.45, 0.9, 0.35),
+        new THREE.MeshStandardMaterial({ color: blue ? 0x0284c7 : 0xdc2626, roughness: 0.7 })
+      );
+      clerk.position.set(0, 1.35, -3.15);
+      const robPad = new THREE.Mesh(
+        new THREE.RingGeometry(0.85, 1.12, 20),
+        new THREE.MeshBasicMaterial({ color: 0xf59e0b, side: THREE.DoubleSide })
+      );
+      robPad.rotation.x = -Math.PI / 2;
+      robPad.position.set(0, 0.15, -1.65);
+
+      g.add(kiosk, kioskTrim, kioskGlass, kioskSign, clerkDesk, clerk, robPad);
+      group.add(g);
+      reserve(gx, gz - 5.4, 6.2, 3.2, 4.1, true, baseY);
+      placedRects.push({ minX: gx - 12.5, maxX: gx + 12.5, minZ: gz - 9.2, maxZ: gz + 9.2 });
+      gasStations.push({
+        name,
+        x: gx,
+        z: gz,
+        kioskX: gx,
+        kioskZ: gz - 1.65,
+        pumps: pumpPositions,
+      });
+    };
+    addGasStation(-167, 164, 'АЗС Пальма-Бич', false);
+    addGasStation(-160, 480, 'АЗС Пальма Юг', false);
+    addGasStation(280, 520, 'АЗС Порт-Топливо', true);
+    addGasStation(-380, -157, 'АЗС Сан-Верде', false);
+    addGasStation(380, -157, 'АЗС Восточное Шоссе', true);
+    addGasStation(380, -257, 'АЗС Нео-Сити', false);
+    addGasStation(-160, -257, 'АЗС Северная', true);
 
     const addCourtOrPlaza = (cx: number, cz: number, isPark = false) => {
       if (!isClear(cx, cz, 11, 8, 1.2)) return;
+      const baseY = terrainHeightAt(cx, cz);
       const g = new THREE.Group();
-      g.position.set(cx, 0, cz);
+      g.position.set(cx, baseY, cz);
       if (isPark) {
-        const lawn = new THREE.Mesh(new THREE.BoxGeometry(20, 0.14, 15), richLawnMat);
-        lawn.position.y = 0.08;
+        const lawn = new THREE.Mesh(new THREE.BoxGeometry(20, 0.7, 15), richLawnMat);
+        lawn.position.y = -0.2;
         lawn.receiveShadow = true;
         g.add(lawn);
       } else {
@@ -3865,8 +4639,9 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
     {
       const tx = TAXI_DEPOT_POS.x;
       const tz = TAXI_DEPOT_POS.z;
+      const depotBaseY = terrainHeightAt(tx, tz);
       const depotGroup = new THREE.Group();
-      depotGroup.position.set(tx, 0, tz);
+      depotGroup.position.set(tx, depotBaseY, tz);
 
       const yellowPaintMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.45 });
       const blackSteelMat = new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.55, metalness: 0.35 });
@@ -3935,9 +4710,10 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
       depotGroup.add(archPillarN, archPillarS, archHeader, archSign);
 
       group.add(depotGroup);
-      reserve(tx - 12.5, tz, 4.9, 4.2, 4.2, true);
+      const depotBaseY2 = terrainHeightAt(tx, tz);
+      reserve(tx - 12.5, tz, 4.9, 4.2, 4.2, true, depotBaseY2);
       for (const [px, pz] of [[-3.8, -5.2], [-3.8, 5.2], [4.8, -5.2], [4.8, 5.2], [17.8, -5.8], [17.8, 5.8]] as [number, number][]) {
-        colliders.push({ minX: tx + px - 0.35, maxX: tx + px + 0.35, minZ: tz + pz - 0.35, maxZ: tz + pz + 0.35, height: 5.0, kind: 'prop' });
+        colliders.push({ minX: tx + px - 0.35, maxX: tx + px + 0.35, minZ: tz + pz - 0.35, maxZ: tz + pz + 0.35, height: depotBaseY2 + 5.0, minY: depotBaseY2, maxY: depotBaseY2 + 5.0, kind: 'prop' });
       }
       placedRects.push({ minX: tx - 20, maxX: tx + 20, minZ: tz - 16, maxZ: tz + 16 });
     }
@@ -3956,7 +4732,7 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
     const busBadgeMat = new THREE.MeshBasicMaterial({ map: busBadgeTex });
     for (const [bx, bz, ry] of busPositions) {
       const bg = new THREE.Group();
-      bg.position.set(bx, 0, bz);
+      bg.position.set(bx, terrainHeightAt(bx, bz), bz);
       bg.rotation.y = ry;
       const roof = new THREE.Mesh(new THREE.BoxGeometry(4.8, 0.22, 2.0), gantrySteelMat);
       roof.position.set(0, 2.65, 0);
@@ -3988,7 +4764,7 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
         const offX = st.x + 11.8;
         const offZ = st.z + 11.8;
         const poleGrp = new THREE.Group();
-        poleGrp.position.set(offX, 0, offZ);
+        poleGrp.position.set(offX, terrainHeightAt(offX, offZ), offZ);
         const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.11, 3.4, 8), stopPoleMat);
         pole.position.y = 1.7;
         const plaque = new THREE.Mesh(new THREE.BoxGeometry(1.35, 0.78, 0.14), stopSignFaceMat);
@@ -4007,6 +4783,7 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
     const towerBodies: BoxItem[] = [];
     const aptBodies: BoxItem[] = [];
     const houseBodies: BoxItem[] = [];
+    const solidStructBoxes: BoxItem[] = [];
     const trimBoxes: BoxItem[] = [];
     const gableRoofs: BoxItem[] = [];
     const waterTowers: { x: number; y: number; z: number }[] = [];
@@ -4064,6 +4841,7 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
             const px = bx0 + (cx + 0.5) * cellW + jitterX;
             const pz = bz0 + (cz + 0.5) * cellD + jitterZ;
 
+            const baseY = terrainHeightAt(px, pz);
             const roll = rand();
             if (zone === 'village' && roll < 0.36) {
               if (isClear(px, pz, 2.5, 2.5, 0.8)) {
@@ -4084,7 +4862,7 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
                   s: 0.85 + rand() * 0.45,
                   color: pick([0x16a34a, 0x15803d, 0x22c55e, 0x4d7c0f]),
                 });
-                hedges.push({ x: px + 2.8, y: 0.6, z: pz, sx: 1.6, sy: 1.2, sz: 4.2, color: 0x15803d });
+                hedges.push({ x: px + 2.8, y: terrainHeightAt(px + 2.8, pz) + 0.6, z: pz, sx: 1.6, sy: 1.2, sz: 4.2, color: 0x15803d });
               }
               continue;
             }
@@ -4096,99 +4874,107 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
               const h = 24 + rand() * 54;
               const col = pick(towerColors);
               const arch = Math.floor(rand() * 4);
-              reserve(px, pz, w * 0.5, d * 0.5, h);
+              if (arch === 1) {
+                // Twin-wing tower: reserve lot without blocking the open gap between wings!
+                reserve(px, pz, w * 0.5, d * 0.5, h, false, baseY);
+                const wingW = w * 0.36;
+                colliders.push(
+                  { minX: px - w * 0.28 - wingW * 0.5, maxX: px - w * 0.28 + wingW * 0.5, minZ: pz - d * 0.5, maxZ: pz + d * 0.5, height: baseY + h, minY: baseY - 2, maxY: baseY + h, kind: 'building' },
+                  { minX: px + w * 0.28 - wingW * 0.5, maxX: px + w * 0.28 + wingW * 0.5, minZ: pz - d * 0.5, maxZ: pz + d * 0.5, height: baseY + h * 0.88, minY: baseY - 2, maxY: baseY + h * 0.88, kind: 'building' }
+                );
+              } else {
+                reserve(px, pz, w * 0.5, d * 0.5, h, true, baseY);
+              }
 
               if (arch === 0) {
                 // Art Deco 3-tier stepped tower with gold cornice bands
-                towerBodies.push({ x: px, y: h * 0.34, z: pz, sx: w, sy: h * 0.68, sz: d, color: col });
-                trimBoxes.push({ x: px, y: h * 0.68, z: pz, sx: w + 0.8, sy: 0.9, sz: d + 0.8, color: 0xf59e0b });
-                towerBodies.push({ x: px, y: h * 0.82, z: pz, sx: w * 0.72, sy: h * 0.28, sz: d * 0.72, color: col });
-                trimBoxes.push({ x: px, y: h * 0.96, z: pz, sx: w * 0.78, sy: 0.8, sz: d * 0.78, color: 0xf59e0b });
-                towerBodies.push({ x: px, y: h * 1.07, z: pz, sx: w * 0.42, sy: h * 0.22, sz: d * 0.42, color: col });
-                antennas.push({ x: px, y: h * 1.18, z: pz, h: 10 + rand() * 12 });
+                towerBodies.push({ x: px, y: baseY + h * 0.34 - 0.45, z: pz, sx: w, sy: h * 0.68 + 0.9, sz: d, color: col });
+                trimBoxes.push({ x: px, y: baseY + h * 0.68, z: pz, sx: w + 0.8, sy: 0.9, sz: d + 0.8, color: 0xf59e0b });
+                towerBodies.push({ x: px, y: baseY + h * 0.82, z: pz, sx: w * 0.72, sy: h * 0.28, sz: d * 0.72, color: col });
+                trimBoxes.push({ x: px, y: baseY + h * 0.96, z: pz, sx: w * 0.78, sy: 0.8, sz: d * 0.78, color: 0xf59e0b });
+                towerBodies.push({ x: px, y: baseY + h * 1.07, z: pz, sx: w * 0.42, sy: h * 0.22, sz: d * 0.42, color: col });
+                antennas.push({ x: px, y: baseY + h * 1.18, z: pz, h: 10 + rand() * 12 });
               } else if (arch === 1) {
                 // Modern twin-wing tower with skybridge
                 const wingW = w * 0.36;
-                towerBodies.push({ x: px - w * 0.28, y: h * 0.5, z: pz, sx: wingW, sy: h, sz: d, color: col });
-                towerBodies.push({ x: px + w * 0.28, y: h * 0.44, z: pz, sx: wingW, sy: h * 0.88, sz: d, color: col });
-                trimBoxes.push({ x: px, y: h * 0.56, z: pz, sx: w * 0.34, sy: 3.4, sz: d * 0.48, color: 0x0ea5e9 });
-                trimBoxes.push({ x: px - w * 0.28, y: h + 0.4, z: pz, sx: wingW + 0.6, sy: 0.8, sz: d + 0.6, color: 0x1e293b });
+                towerBodies.push({ x: px - w * 0.28, y: baseY + h * 0.5 - 0.45, z: pz, sx: wingW, sy: h + 0.9, sz: d, color: col });
+                towerBodies.push({ x: px + w * 0.28, y: baseY + h * 0.44 - 0.45, z: pz, sx: wingW, sy: h * 0.88 + 0.9, sz: d, color: col });
+                trimBoxes.push({ x: px, y: baseY + h * 0.56, z: pz, sx: w * 0.34, sy: 3.4, sz: d * 0.48, color: 0x0ea5e9 });
+                trimBoxes.push({ x: px - w * 0.28, y: baseY + h + 0.4, z: pz, sx: wingW + 0.6, sy: 0.8, sz: d + 0.6, color: 0x1e293b });
               } else if (arch === 2) {
                 // Detailed cylindrical glass curtain-wall skyscraper (with mechanical rings, podium & crown spire!)
                 const rad = Math.min(w, d) * 0.46;
                 const towerH = h * 0.96;
                 rotundaTowers.push({ x: px, z: pz, r: rad, h: towerH, color: col });
-                // Horizontal mechanical/louver bands every ~25% up the glass shaft
-                rotundaRings.push({ x: px, y: towerH * 0.34, z: pz, r: rad + 0.38 });
-                rotundaRings.push({ x: px, y: towerH * 0.68, z: pz, r: rad + 0.38 });
-                rotundaRings.push({ x: px, y: towerH - 1.2, z: pz, r: rad + 0.55 });
-                // Stepped architectural glass podium base + glowing entrance canopy
-                trimBoxes.push({ x: px, y: 4.5, z: pz, sx: w, sy: 9, sz: d, color: 0x334155 });
-                trimBoxes.push({ x: px, y: 9.15, z: pz, sx: w + 0.8, sy: 0.78, sz: d + 0.8, color: 0x94a3b8 });
-                trimBoxes.push({ x: px, y: 3.6, z: pz + d * 0.5 + 1.25, sx: w * 0.68, sy: 0.42, sz: 2.4, color: 0x0ea5e9 });
-                antennas.push({ x: px, y: towerH, z: pz, h: 10 + rand() * 12 });
+                rotundaRings.push({ x: px, y: baseY + towerH * 0.34, z: pz, r: rad + 0.38 });
+                rotundaRings.push({ x: px, y: baseY + towerH * 0.68, z: pz, r: rad + 0.38 });
+                rotundaRings.push({ x: px, y: baseY + towerH - 1.2, z: pz, r: rad + 0.55 });
+                solidStructBoxes.push({ x: px, y: baseY + 4.5 - 0.45, z: pz, sx: w, sy: 9.9, sz: d, color: 0x334155 });
+                trimBoxes.push({ x: px, y: baseY + 9.15, z: pz, sx: w + 0.8, sy: 0.78, sz: d + 0.8, color: 0x94a3b8 });
+                trimBoxes.push({ x: px, y: baseY + 3.6, z: pz + d * 0.5 + 1.25, sx: w * 0.68, sy: 0.42, sz: 2.4, color: 0x0ea5e9 });
+                antennas.push({ x: px, y: baseY + towerH, z: pz, h: 10 + rand() * 12 });
               } else {
                 // Classic setback glass skyscraper with mechanical penthouse & illuminated billboard
-                towerBodies.push({ x: px, y: h * 0.5, z: pz, sx: w, sy: h, sz: d, color: col });
+                towerBodies.push({ x: px, y: baseY + h * 0.5 - 0.45, z: pz, sx: w, sy: h + 0.9, sz: d, color: col });
                 const tierW = w * (0.58 + rand() * 0.22);
                 const tierD = d * (0.58 + rand() * 0.22);
                 const tierH = 5 + rand() * 12;
-                towerBodies.push({ x: px, y: h + tierH * 0.5 - 0.12, z: pz, sx: tierW, sy: tierH + 0.24, sz: tierD, color: col });
-                trimBoxes.push({ x: px, y: h * 0.5, z: pz, sx: w + 0.48, sy: 1.4, sz: d + 0.48, color: 0x1e293b });
-                trimBoxes.push({ x: px, y: h + 0.22, z: pz, sx: w + 0.65, sy: 0.78, sz: d + 0.65, color: 0x1e293b });
-                hvacUnits.push({ x: px + tierW * 0.22, y: h + tierH + 0.75, z: pz, sx: 2.4, sy: 1.6, sz: 2.2, color: 0x94a3b8 });
-                antennas.push({ x: px + (rand() - 0.5) * 2, y: h + tierH, z: pz + (rand() - 0.5) * 2, h: 6 + rand() * 12 });
+                towerBodies.push({ x: px, y: baseY + h + tierH * 0.5 - 0.12, z: pz, sx: tierW, sy: tierH + 0.24, sz: tierD, color: col });
+                trimBoxes.push({ x: px, y: baseY + h * 0.5, z: pz, sx: w + 0.48, sy: 1.4, sz: d + 0.48, color: 0x1e293b });
+                trimBoxes.push({ x: px, y: baseY + h + 0.22, z: pz, sx: w + 0.65, sy: 0.78, sz: d + 0.65, color: 0x1e293b });
+                hvacUnits.push({ x: px + tierW * 0.22, y: baseY + h + tierH + 0.75, z: pz, sx: 2.4, sy: 1.6, sz: 2.2, color: 0x94a3b8 });
+                antennas.push({ x: px + (rand() - 0.5) * 2, y: baseY + h + tierH, z: pz + (rand() - 0.5) * 2, h: 6 + rand() * 12 });
               }
               if (rand() < 0.58) {
                 const side = rand() < 0.5 ? 1 : -1;
-                trimBoxes.push({ x: px, y: 3.4, z: pz + side * (d * 0.5 + 1.05), sx: w * 0.78, sy: 0.35, sz: 2.0, color: pick(awningColors) });
+                trimBoxes.push({ x: px, y: baseY + 3.4, z: pz + side * (d * 0.5 + 1.05), sx: w * 0.78, sy: 0.35, sz: 2.0, color: pick(awningColors) });
               }
               if (rand() < 0.45) {
                 const side = rand() < 0.5 ? 1 : -1;
-                billboards.push({ x: px, y: h * 0.62 + 3, z: pz + side * (d * 0.5 + 0.42), sx: Math.min(w * 0.7, 10), sy: 3.4, sz: 0.35, color: 0x0f172a });
-                glowSigns.push({ x: px, y: h * 0.62 + 3, z: pz + side * (d * 0.5 + 0.7), sx: Math.min(w * 0.6, 8.8), sy: 2.3, sz: 0.16, color: pick(neonColors) });
+                billboards.push({ x: px, y: baseY + h * 0.62 + 3, z: pz + side * (d * 0.5 + 0.42), sx: Math.min(w * 0.7, 10), sy: 3.4, sz: 0.35, color: 0x0f172a });
+                glowSigns.push({ x: px, y: baseY + h * 0.62 + 3, z: pz + side * (d * 0.5 + 0.7), sx: Math.min(w * 0.6, 8.8), sy: 2.3, sz: 0.16, color: pick(neonColors) });
               }
             } else if (zone === 'city') {
               const w = Math.min(cellW - 3.0, 11 + rand() * 10);
               const d = Math.min(cellD - 3.0, 11 + rand() * 10);
               if (w < 8.5 || d < 8.5 || !isClear(px, pz, w * 0.5, d * 0.5, 1.4)) continue;
               const h = 10 + rand() * 20;
-              (rand() < 0.58 ? aptBodies : houseBodies).push({ x: px, y: h * 0.5, z: pz, sx: w, sy: h, sz: d, color: pick(aptColors) });
-              reserve(px, pz, w * 0.5, d * 0.5, h);
-              trimBoxes.push({ x: px, y: h + 0.22, z: pz, sx: w + 0.65, sy: 0.78, sz: d + 0.65, color: 0x334155 });
-              trimBoxes.push({ x: px, y: 3.8, z: pz, sx: w + 0.36, sy: 0.4, sz: d + 0.36, color: 0x475569 });
-              hvacUnits.push({ x: px + (rand() - 0.5) * w * 0.35, y: h + 1.15, z: pz + (rand() - 0.5) * d * 0.35, sx: 2.4, sy: 1.5, sz: 1.9, color: 0x94a3b8 });
-              hvacUnits.push({ x: px - w * 0.22, y: h + 0.9, z: pz + d * 0.18, sx: 1.6, sy: 1.1, sz: 1.6, color: 0x64748b });
+              (rand() < 0.58 ? aptBodies : houseBodies).push({ x: px, y: baseY + h * 0.5 - 0.45, z: pz, sx: w, sy: h + 0.9, sz: d, color: pick(aptColors) });
+              reserve(px, pz, w * 0.5, d * 0.5, h, true, baseY);
+              trimBoxes.push({ x: px, y: baseY + h + 0.22, z: pz, sx: w + 0.65, sy: 0.78, sz: d + 0.65, color: 0x334155 });
+              trimBoxes.push({ x: px, y: baseY + 3.8, z: pz, sx: w + 0.36, sy: 0.4, sz: d + 0.36, color: 0x475569 });
+              hvacUnits.push({ x: px + (rand() - 0.5) * w * 0.35, y: baseY + h + 1.15, z: pz + (rand() - 0.5) * d * 0.35, sx: 2.4, sy: 1.5, sz: 1.9, color: 0x94a3b8 });
+              hvacUnits.push({ x: px - w * 0.22, y: baseY + h + 0.9, z: pz + d * 0.18, sx: 1.6, sy: 1.1, sz: 1.6, color: 0x64748b });
               if (rand() < 0.66) {
                 const side = rand() < 0.5 ? 1 : -1;
-                trimBoxes.push({ x: px, y: 3.1, z: pz + side * (d * 0.5 + 0.95), sx: w * 0.72, sy: 0.38, sz: 1.8, color: pick(awningColors) });
+                trimBoxes.push({ x: px, y: baseY + 3.1, z: pz + side * (d * 0.5 + 0.95), sx: w * 0.72, sy: 0.38, sz: 1.8, color: pick(awningColors) });
               }
               if (rand() < 0.35) {
-                glowSigns.push({ x: px, y: 4.3, z: pz + d * 0.5 + 0.28, sx: Math.min(w * 0.55, 5.2), sy: 1.0, sz: 0.15, color: pick(neonColors) });
+                glowSigns.push({ x: px, y: baseY + 4.3, z: pz + d * 0.5 + 0.28, sx: Math.min(w * 0.55, 5.2), sy: 1.0, sz: 0.15, color: pick(neonColors) });
               }
-              if (rand() < 0.28) waterTowers.push({ x: px + w * 0.22, y: h + 0.6, z: pz - d * 0.2 });
+              if (rand() < 0.28) waterTowers.push({ x: px + w * 0.22, y: baseY + h + 0.6, z: pz - d * 0.2 });
             } else if (zone === 'poor') {
               const w = Math.min(cellW - 3.0, 10 + rand() * 9);
               const d = Math.min(cellD - 3.0, 10 + rand() * 9);
               if (w < 8 || d < 8 || !isClear(px, pz, w * 0.5, d * 0.5, 1.4)) continue;
               const h = 6 + rand() * 13;
-              aptBodies.push({ x: px, y: h * 0.5, z: pz, sx: w, sy: h, sz: d, color: pick(poorColors) });
-              reserve(px, pz, w * 0.5, d * 0.5, h);
-              trimBoxes.push({ x: px, y: h + 0.18, z: pz, sx: w + 0.45, sy: 0.68, sz: d + 0.45, color: 0x292524 });
-              if (rand() < 0.4) waterTowers.push({ x: px - w * 0.2, y: h + 0.5, z: pz + d * 0.2 });
+              aptBodies.push({ x: px, y: baseY + h * 0.5 - 0.45, z: pz, sx: w, sy: h + 0.9, sz: d, color: pick(poorColors) });
+              reserve(px, pz, w * 0.5, d * 0.5, h, true, baseY);
+              trimBoxes.push({ x: px, y: baseY + h + 0.18, z: pz, sx: w + 0.45, sy: 0.68, sz: d + 0.45, color: 0x292524 });
+              if (rand() < 0.4) waterTowers.push({ x: px - w * 0.2, y: baseY + h + 0.5, z: pz + d * 0.2 });
               if (rand() < 0.45) {
-                trimBoxes.push({ x: px, y: 2.9, z: pz + d * 0.5 + 0.85, sx: w * 0.62, sy: 0.32, sz: 1.5, color: pick([0x78350f, 0x3f3f46, 0x9a3412, 0x365314]) });
+                trimBoxes.push({ x: px, y: baseY + 2.9, z: pz + d * 0.5 + 0.85, sx: w * 0.62, sy: 0.32, sz: 1.5, color: pick([0x78350f, 0x3f3f46, 0x9a3412, 0x365314]) });
               }
             } else if (zone === 'rich') {
               const w = 13 + rand() * 7;
               const d = 11 + rand() * 6;
               if (!isClear(px, pz, w * 0.5 + 2.5, d * 0.5 + 2.5, 1.8)) continue;
               const h = 6.2 + rand() * 4.0;
-              houseBodies.push({ x: px, y: h * 0.5, z: pz, sx: w, sy: h, sz: d, color: pick(villaColors) });
-              reserve(px, pz, w * 0.5, d * 0.5, h);
-              gableRoofs.push({ x: px, y: h + 1.4, z: pz, sx: w + 1.6, sy: 2.8, sz: d + 1.6, color: pick([0x9a3412, 0x7c2d12, 0x334155]) });
-              trimBoxes.push({ x: px, y: 0.09, z: pz + d * 0.5 + 3.0, sx: 6.2, sy: 0.18, sz: 3.6, color: 0x06b6d4 });
-              hedges.push({ x: px, y: 0.65, z: pz - d * 0.5 - 1.8, sx: w + 4, sy: 1.3, sz: 1.0, color: 0x166534 });
+              houseBodies.push({ x: px, y: baseY + h * 0.5 - 0.45, z: pz, sx: w, sy: h + 0.9, sz: d, color: pick(villaColors) });
+              reserve(px, pz, w * 0.5, d * 0.5, h, true, baseY);
+              gableRoofs.push({ x: px, y: baseY + h + 1.4, z: pz, sx: w + 1.6, sy: 2.8, sz: d + 1.6, color: pick([0x9a3412, 0x7c2d12, 0x334155]) });
+              trimBoxes.push({ x: px, y: baseY + 0.09, z: pz + d * 0.5 + 3.0, sx: 6.2, sy: 0.18, sz: 3.6, color: 0x06b6d4 });
+              hedges.push({ x: px, y: baseY + 0.65, z: pz - d * 0.5 - 1.8, sx: w + 4, sy: 1.3, sz: 1.0, color: 0x166534 });
               canopyTrees.push({ x: px + w * 0.5 + 2.6, z: pz, s: 1.0 + rand() * 0.35, color: 0x16a34a });
             } else if (zone === 'port') {
               const pr = rand();
@@ -4197,34 +4983,34 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
                 const d = 12 + rand() * 8;
                 if (!isClear(px, pz, w * 0.5, d * 0.5, 1.8)) continue;
                 const h = 8 + rand() * 5;
-                houseBodies.push({ x: px, y: h * 0.5, z: pz, sx: w, sy: h, sz: d, color: pick([0x64748b, 0x78716c, 0x94a3b8, 0x475569]) });
-                reserve(px, pz, w * 0.5, d * 0.5, h);
-                trimBoxes.push({ x: px, y: h + 0.35, z: pz, sx: w + 0.5, sy: 0.7, sz: d + 0.5, color: 0x1e293b });
+                houseBodies.push({ x: px, y: baseY + h * 0.5 - 0.45, z: pz, sx: w, sy: h + 0.9, sz: d, color: pick([0x64748b, 0x78716c, 0x94a3b8, 0x475569]) });
+                reserve(px, pz, w * 0.5, d * 0.5, h, true, baseY);
+                trimBoxes.push({ x: px, y: baseY + h + 0.35, z: pz, sx: w + 0.5, sy: 0.7, sz: d + 0.5, color: 0x1e293b });
               } else if (pr < 0.78) {
                 const cw = 9.5;
                 const cd = 3.2;
                 if (!isClear(px, pz, cw * 0.5 + 1, cd + 1.2, 1.4)) continue;
                 const levels = 1 + Math.floor(rand() * 3);
                 for (let lv = 0; lv < levels; lv++) {
-                  trimBoxes.push({ x: px, y: 1.3 + lv * 2.65, z: pz, sx: cw, sy: 2.6, sz: cd, color: pick(containerColors) });
+                  solidStructBoxes.push({ x: px, y: baseY + 1.3 + lv * 2.65, z: pz, sx: cw, sy: 2.6, sz: cd, color: pick(containerColors) });
                 }
-                reserve(px, pz, cw * 0.5, cd * 0.5, levels * 2.65);
+                reserve(px, pz, cw * 0.5, cd * 0.5, levels * 2.65, true, baseY);
               } else {
                 // Industrial Fuel Silo Tanks
                 if (!isClear(px, pz, 5.2, 5.2, 1.5)) continue;
                 const rad = 3.8 + rand() * 1.4;
                 const h = 9 + rand() * 6;
                 fuelSilos.push({ x: px, z: pz, r: rad, h });
-                reserve(px, pz, rad, rad, h);
+                reserve(px, pz, rad, rad, h, true, baseY);
               }
             } else {
               const w = 8.5 + rand() * 5.5;
               const d = 7.5 + rand() * 5;
               if (!isClear(px, pz, w * 0.5 + 1.4, d * 0.5 + 1.4, 1.6)) continue;
               const h = 4.2 + rand() * 2.4;
-              houseBodies.push({ x: px, y: h * 0.5, z: pz, sx: w, sy: h, sz: d, color: pick(cottageColors) });
-              reserve(px, pz, w * 0.5, d * 0.5, h);
-              gableRoofs.push({ x: px, y: h + 1.3, z: pz, sx: w + 1.3, sy: 2.6, sz: d + 1.3, color: pick(roofColors) });
+              houseBodies.push({ x: px, y: baseY + h * 0.5 - 0.45, z: pz, sx: w, sy: h + 0.9, sz: d, color: pick(cottageColors) });
+              reserve(px, pz, w * 0.5, d * 0.5, h, true, baseY);
+              gableRoofs.push({ x: px, y: baseY + h + 1.3, z: pz, sx: w + 1.3, sy: 2.6, sz: d + 1.3, color: pick(roofColors) });
               canopyTrees.push({
                 x: px + (rand() < 0.5 ? 1 : -1) * (w * 0.5 + 3.0),
                 z: pz + (rand() - 0.5) * 4,
@@ -4276,6 +5062,7 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
     spawnInstanced(unitBox, towerMat, towerBodies, true, true);
     spawnInstanced(unitBox, aptMat, aptBodies, true, true);
     spawnInstanced(unitBox, houseFillMat, houseBodies, true, true);
+    spawnInstanced(unitBox, fillTrimMat, solidStructBoxes, true, true);
     spawnInstanced(unitBox, fillTrimMat, trimBoxes, false, true, detailGroup);
     spawnInstanced(roofPyrGeo, fillTrimMat, gableRoofs, true, true);
     spawnInstanced(unitBox, fillTrimMat, billboards, false, false, detailGroup);
@@ -4296,9 +5083,9 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
       const dObj = new THREE.Object3D();
       const cObj = new THREE.Color();
       rotundaTowers.forEach((rt, i) => {
-        dObj.position.set(rt.x, 0, rt.z);
+        dObj.position.set(rt.x, terrainHeightAt(rt.x, rt.z) - 0.4, rt.z);
         dObj.rotation.set(0, 0, 0);
-        dObj.scale.set(rt.r, rt.h, rt.r);
+        dObj.scale.set(rt.r, rt.h + 0.4, rt.r);
         dObj.updateMatrix();
         rotInst.setMatrixAt(i, dObj.matrix);
         cObj.setHex(rt.color);
@@ -4331,7 +5118,7 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
       const bandInst = new THREE.InstancedMesh(bandGeo, new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.5 }), fuelSilos.length);
       const dObj = new THREE.Object3D();
       fuelSilos.forEach((s, i) => {
-        dObj.position.set(s.x, 0, s.z);
+        dObj.position.set(s.x, terrainHeightAt(s.x, s.z), s.z);
         dObj.rotation.set(0, 0, 0);
         dObj.scale.set(s.r, s.h, s.r);
         dObj.updateMatrix();
@@ -4391,26 +5178,27 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
       const shrubInst = new THREE.InstancedMesh(shrubGeo, new THREE.MeshStandardMaterial({ color: 0x15803d, roughness: 0.86 }), planterList.length);
       const dObj = new THREE.Object3D();
       benchList.forEach((b, i) => {
-        dObj.position.set(b.x, 0.36, b.z);
+        dObj.position.set(b.x, terrainHeightAt(b.x, b.z) + 0.36, b.z);
         dObj.rotation.set(0, b.ry, 0);
         dObj.scale.setScalar(1);
         dObj.updateMatrix();
         benchInst.setMatrixAt(i, dObj.matrix);
       });
       binList.forEach((b, i) => {
-        dObj.position.set(b.x, 0.52, b.z);
+        dObj.position.set(b.x, terrainHeightAt(b.x, b.z) + 0.52, b.z);
         dObj.rotation.set(0, 0, 0);
         dObj.scale.setScalar(1);
         dObj.updateMatrix();
         binInst.setMatrixAt(i, dObj.matrix);
       });
       planterList.forEach((p, i) => {
-        dObj.position.set(p.x, 0.36, p.z);
+        const py = terrainHeightAt(p.x, p.z);
+        dObj.position.set(p.x, py + 0.36, p.z);
         dObj.rotation.set(0, i * 0.3, 0);
         dObj.scale.setScalar(1);
         dObj.updateMatrix();
         potInst.setMatrixAt(i, dObj.matrix);
-        dObj.position.set(p.x, 0.92, p.z);
+        dObj.position.set(p.x, py + 0.92, p.z);
         dObj.updateMatrix();
         shrubInst.setMatrixAt(i, dObj.matrix);
       });
@@ -4471,7 +5259,7 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
       const dObj = new THREE.Object3D();
       const cObj = new THREE.Color();
       canopyTrees.forEach((tr, i) => {
-        dObj.position.set(tr.x, 0, tr.z);
+        dObj.position.set(tr.x, terrainHeightAt(tr.x, tr.z) - 0.15, tr.z);
         dObj.rotation.set(0, i * 1.13, 0);
         dObj.scale.setScalar(tr.s);
         dObj.updateMatrix();
@@ -4545,10 +5333,10 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
 
     const onLandSafe = (x: number, z: number, margin = 20): boolean => {
       const m = margin;
-      const inMainNorth = x >= -1160 + m && x <= 1160 - m && z >= -1100 + m && z <= 198 - m;
-      const inWestPen = x >= -1160 + m && x <= -155 - m && z >= 202 && z <= 1100 - m;
-      const inEastPen = x >= 282 + m && x <= 1160 - m && z >= 202 && z <= 1100 - m;
-      const inSouthShore = x >= -155 + m && x <= 280 - m && z >= 362 + m && z <= 1100 - m;
+      const inMainNorth = x >= -1440 + m && x <= 1160 - m && z >= -1380 + m && z <= 198 - m;
+      const inWestPen = x >= -1440 + m && x <= -155 - m && z >= 202 && z <= 1380 - m;
+      const inEastPen = x >= 282 + m && x <= 1160 - m && z >= 202 && z <= 1380 - m;
+      const inSouthShore = x >= -155 + m && x <= 280 - m && z >= 362 + m && z <= 1380 - m;
       const inFactoryBack = x >= 1270 + m && x <= 1895 - m && z >= -360 + m && z <= -296;
       return inMainNorth || inWestPen || inEastPen || inSouthShore || inFactoryBack;
     };
@@ -4594,10 +5382,10 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
       return true;
     };
 
-    const reserveRural = (x: number, z: number, hw: number, hd: number, h = 0, solid = false) => {
+    const reserveRural = (x: number, z: number, hw: number, hd: number, h = 0, solid = false, baseY = 0) => {
       ruralRects.push({ minX: x - hw, maxX: x + hw, minZ: z - hd, maxZ: z + hd });
       if (solid) {
-        colliders.push({ minX: x - hw, maxX: x + hw, minZ: z - hd, maxZ: z + hd, height: h, kind: 'building' });
+        colliders.push({ minX: x - hw, maxX: x + hw, minZ: z - hd, maxZ: z + hd, height: baseY + h, minY: baseY - 2, maxY: baseY + h, kind: 'building' });
       }
     };
 
@@ -4606,12 +5394,13 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
       const hw = Math.abs(Math.sin(ry)) > 0.5 ? 5.8 : 7.8;
       const hd = Math.abs(Math.sin(ry)) > 0.5 ? 7.8 : 5.8;
       if (!isRuralFree(x, z, hw, hd)) return;
+      const baseY = terrainHeightAt(x, z);
       const bg = new THREE.Group();
-      bg.position.set(x, 0, z);
+      bg.position.set(x, baseY, z);
       bg.rotation.y = ry;
       // Stone foundation plinth + crimson body
-      const plinth = new THREE.Mesh(new THREE.BoxGeometry(14.6, 0.55, 10.6), stoneMat);
-      plinth.position.y = 0.27;
+      const plinth = new THREE.Mesh(new THREE.BoxGeometry(14.6, 1.35, 10.6), stoneMat);
+      plinth.position.y = -0.13;
       const body = new THREE.Mesh(new THREE.BoxGeometry(14.2, 6.2, 10.2), barnRedMat);
       body.position.y = 3.6;
       body.castShadow = true;
@@ -4671,16 +5460,17 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
         }
       }
       group.add(bg);
-      reserveRural(x, z, hw, hd, 10.5, true);
+      reserveRural(x, z, hw, hd, 10.5, true, baseY);
     };
 
     // Corrugated galvanized steel grain silo with conical roof & side chute
     const addGrainSilo = (x: number, z: number, r = 3.2, h = 13.5) => {
       if (!isRuralFree(x, z, r + 0.8, r + 0.8)) return;
+      const baseY = terrainHeightAt(x, z);
       const sg = new THREE.Group();
-      sg.position.set(x, 0, z);
-      const base = new THREE.Mesh(new THREE.CylinderGeometry(r + 0.28, r + 0.35, 0.7, 16), stoneMat);
-      base.position.y = 0.35;
+      sg.position.set(x, baseY, z);
+      const base = new THREE.Mesh(new THREE.CylinderGeometry(r + 0.28, r + 0.35, 1.4, 16), stoneMat);
+      base.position.y = 0.0;
       const shaft = new THREE.Mesh(new THREE.CylinderGeometry(r, r, h, 18), siloMetalMat);
       shaft.position.y = h * 0.5 + 0.6;
       shaft.castShadow = true;
@@ -4696,7 +5486,7 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
         sg.add(ring);
       }
       group.add(sg);
-      reserveRural(x, z, r + 0.4, r + 0.4, h + 2, true);
+      reserveRural(x, z, r + 0.4, r + 0.4, h + 2, true, baseY);
     };
 
     // Arched translucent polycarbonate greenhouse / hoophouse with raised beds inside
@@ -4704,11 +5494,12 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
       const hw = Math.abs(Math.sin(ry)) > 0.5 ? len * 0.5 + 0.6 : 3.2;
       const hd = Math.abs(Math.sin(ry)) > 0.5 ? 3.2 : len * 0.5 + 0.6;
       if (!isRuralFree(x, z, hw, hd)) return;
+      const baseY = terrainHeightAt(x, z);
       const gg = new THREE.Group();
-      gg.position.set(x, 0, z);
+      gg.position.set(x, baseY, z);
       gg.rotation.y = ry;
-      const pad = new THREE.Mesh(new THREE.BoxGeometry(5.6, 0.14, len), soilMat);
-      pad.position.y = 0.07;
+      const pad = new THREE.Mesh(new THREE.BoxGeometry(5.6, 0.64, len), soilMat);
+      pad.position.y = -0.18;
       pad.receiveShadow = true;
       gg.add(pad);
       // Raised green crop beds visible inside the tunnel
@@ -4737,7 +5528,7 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
         gg.add(doorFrame);
       }
       group.add(gg);
-      reserveRural(x, z, hw, hd, 3.1, true);
+      reserveRural(x, z, hw, hd, 3.1, true, baseY);
     };
 
     // Rustic village farmhouse / log cabin with stone chimney, covered porch & firewood
@@ -4745,13 +5536,14 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
       const hw = 5.4;
       const hd = 5.4;
       if (!isRuralFree(x, z, hw, hd)) return;
+      const baseY = terrainHeightAt(x, z);
       const hg = new THREE.Group();
-      hg.position.set(x, 0, z);
+      hg.position.set(x, baseY, z);
       hg.rotation.y = ry;
       const wMat = new THREE.MeshStandardMaterial({ color: wallHex, roughness: 0.88 });
       const rMat = new THREE.MeshStandardMaterial({ color: roofHex, roughness: 0.82 });
-      const base = new THREE.Mesh(new THREE.BoxGeometry(9.4, 0.5, 7.6), stoneMat);
-      base.position.y = 0.25;
+      const base = new THREE.Mesh(new THREE.BoxGeometry(9.4, 1.3, 7.6), stoneMat);
+      base.position.y = -0.15;
       const body = new THREE.Mesh(new THREE.BoxGeometry(9.0, 4.1, 7.2), wMat);
       body.position.y = 2.55;
       body.castShadow = true;
@@ -4786,14 +5578,15 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
       logStack.position.set(-4.95, 0.5, 0);
       hg.add(base, body, roof, chimney, deck, porchRoof, door, logStack);
       group.add(hg);
-      reserveRural(x, z, hw, hd, 6.6, true);
+      reserveRural(x, z, hw, hd, 6.6, true, baseY);
     };
 
     // Detailed farm tractor (big rear treaded wheels, small front wheels, exhaust stack, open cab)
     const addTractor = (x: number, z: number, ry = 0, bodyHex = 0xdc2626) => {
       if (!isRuralFree(x, z, 2.6, 2.6)) return;
+      const baseY = terrainHeightAt(x, z);
       const tg = new THREE.Group();
-      tg.position.set(x, 0, z);
+      tg.position.set(x, baseY, z);
       tg.rotation.y = ry;
       const bMat = new THREE.MeshStandardMaterial({ color: bodyHex, roughness: 0.45, metalness: 0.25 });
       const rearWheelGeo = new THREE.CylinderGeometry(0.95, 0.95, 0.55, 12).rotateZ(Math.PI / 2);
@@ -4824,14 +5617,15 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
       exhaust.position.set(0.45, 2.25, 1.25);
       tg.add(rw1, rw2, fw1, fw2, chassis, hood, cabRoof, exhaust);
       detailGroup.add(tg);
-      reserveRural(x, z, 2.1, 2.4, 2.9, true);
+      reserveRural(x, z, 2.1, 2.4, 2.9, true, baseY);
     };
 
     // Classic steel A-frame farm windmill with multi-blade rotor
     const addWindmill = (x: number, z: number) => {
       if (!isRuralFree(x, z, 2.6, 2.6)) return;
+      const baseY = terrainHeightAt(x, z);
       const wg = new THREE.Group();
-      wg.position.set(x, 0, z);
+      wg.position.set(x, baseY, z);
       for (const sx of [-1, 1]) {
         for (const sz of [-1, 1]) {
           const leg = new THREE.Mesh(new THREE.BoxGeometry(0.22, 12.6, 0.22), siloDarkMat);
@@ -4855,17 +5649,18 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
       tail.position.set(0, 12.6, -1.9);
       wg.add(hub, rotor, tail);
       group.add(wg);
-      reserveRural(x, z, 2.0, 2.0, 13, true);
+      reserveRural(x, z, 2.0, 2.0, 13, true, baseY);
     };
 
     // Plowed dark-soil crop plots with lush rows of wheat, corn, cabbage or sunflowers
     const addCropField = (x: number, z: number, w: number, d: number, kind: 'wheat' | 'corn' | 'cabbage' | 'sunflower') => {
       if (!onLandSafe(x, z, Math.max(w, d) * 0.5 + 10)) return;
       if (hitsRoad(x, z, Math.max(w, d) * 0.5 - 2)) return;
+      const baseY = terrainHeightAt(x, z);
       const fg = new THREE.Group();
-      fg.position.set(x, 0, z);
-      const soil = new THREE.Mesh(new THREE.BoxGeometry(w, 0.14, d), soilMat);
-      soil.position.y = 0.04;
+      fg.position.set(x, baseY, z);
+      const soil = new THREE.Mesh(new THREE.BoxGeometry(w, 0.7, d), soilMat);
+      soil.position.y = -0.24;
       soil.receiveShadow = true;
       fg.add(soil);
       // Timber border rails around the plowed plot
@@ -4891,7 +5686,7 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
         }
       }
       group.add(fg);
-      reserveRural(x, z, w * 0.5 + 1.2, d * 0.5 + 1.2, 0.5, false);
+      reserveRural(x, z, w * 0.5 + 1.2, d * 0.5 + 1.2, 0.5, false, baseY);
     };
 
     // Instanced wooden split-rail fence runs framing pastures, paddocks & lanes
@@ -4913,8 +5708,9 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
           const nz = z1 + dz * ((i + 1) / steps);
           if (!hitsRoad((px + nx) * 0.5, (pz + nz) * 0.5, 1.2)) {
             const segLen = Math.hypot(nx - px, nz - pz);
-            fenceRails.push({ x: (px + nx) * 0.5, y: 0.98, z: (pz + nz) * 0.5, len: segLen + 0.12, ry });
-            fenceRails.push({ x: (px + nx) * 0.5, y: 0.54, z: (pz + nz) * 0.5, len: segLen + 0.12, ry });
+            const railY = terrainHeightAt((px + nx) * 0.5, (pz + nz) * 0.5);
+            fenceRails.push({ x: (px + nx) * 0.5, y: railY + 0.98, z: (pz + nz) * 0.5, len: segLen + 0.12, ry });
+            fenceRails.push({ x: (px + nx) * 0.5, y: railY + 0.54, z: (pz + nz) * 0.5, len: segLen + 0.12, ry });
           }
         }
       }
@@ -4925,11 +5721,12 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
       for (let i = 0; i < count; i++) {
         const ox = (rRand() - 0.5) * 6.5;
         const oz = (rRand() - 0.5) * 6.5;
+        const hy = terrainHeightAt(x + ox, z + oz);
         if (square) {
-          haySquares.push({ x: x + ox, y: 0.55, z: z + oz, ry: rRand() * Math.PI });
-          if (i % 2 === 0) haySquares.push({ x: x + ox, y: 1.55, z: z + oz, ry: rRand() * Math.PI });
+          haySquares.push({ x: x + ox, y: hy + 0.55, z: z + oz, ry: rRand() * Math.PI });
+          if (i % 2 === 0) haySquares.push({ x: x + ox, y: hy + 1.55, z: z + oz, ry: rRand() * Math.PI });
         } else {
-          hayRounds.push({ x: x + ox, y: 0.86, z: z + oz, ry: rRand() * Math.PI });
+          hayRounds.push({ x: x + ox, y: hy + 0.86, z: z + oz, ry: rRand() * Math.PI });
         }
       }
       reserveRural(x, z, 4.2, 4.2, 1.8, false);
@@ -4953,8 +5750,9 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
 
     const addVillageWell = (x: number, z: number) => {
       if (!isRuralFree(x, z, 2.4, 2.4)) return;
+      const baseY = terrainHeightAt(x, z);
       const wg = new THREE.Group();
-      wg.position.set(x, 0, z);
+      wg.position.set(x, baseY, z);
       const ring = new THREE.Mesh(new THREE.CylinderGeometry(1.15, 1.2, 1.05, 10), stoneMat);
       ring.position.y = 0.52;
       const water = new THREE.Mesh(new THREE.CircleGeometry(0.92, 10).rotateX(-Math.PI / 2), waterTroughMat);
@@ -4968,13 +5766,14 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
       roof.position.y = 3.25;
       wg.add(ring, water, roof);
       detailGroup.add(wg);
-      reserveRural(x, z, 1.5, 1.5, 2.2, true);
+      reserveRural(x, z, 1.5, 1.5, 2.2, true, baseY);
     };
 
     const addFarmStand = (x: number, z: number, ry = 0) => {
       if (!isRuralFree(x, z, 3.4, 2.6)) return;
+      const baseY = terrainHeightAt(x, z);
       const sg = new THREE.Group();
-      sg.position.set(x, 0, z);
+      sg.position.set(x, baseY, z);
       sg.rotation.y = ry;
       const counter = new THREE.Mesh(new THREE.BoxGeometry(4.4, 1.05, 1.4), timberMat);
       counter.position.y = 0.52;
@@ -4994,13 +5793,14 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
       crate3.position.set(1.1, 1.24, 0);
       sg.add(counter, awning, crate1, crate2, crate3);
       detailGroup.add(sg);
-      reserveRural(x, z, 2.7, 1.5, 2.6, true);
+      reserveRural(x, z, 2.7, 1.5, 2.6, true, baseY);
     };
 
     const addWaterTrough = (x: number, z: number, ry = 0) => {
       if (!isRuralFree(x, z, 2.0, 1.4)) return;
+      const baseY = terrainHeightAt(x, z);
       const tg = new THREE.Group();
-      tg.position.set(x, 0, z);
+      tg.position.set(x, baseY, z);
       tg.rotation.y = ry;
       const box = new THREE.Mesh(new THREE.BoxGeometry(2.8, 0.65, 1.15), timberMat);
       box.position.y = 0.32;
@@ -5008,7 +5808,7 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
       water.position.y = 0.64;
       tg.add(box, water);
       detailGroup.add(tg);
-      reserveRural(x, z, 1.5, 0.8, 0.7, false);
+      reserveRural(x, z, 1.5, 0.8, 0.7, false, baseY);
     };
 
     // --- HERO FARMSTEAD 1: «Ферма Солнечный луг» (West Peninsula, near Mission #6) ---
@@ -5147,19 +5947,37 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
     addFenceRun(-1078, -432, -914, -432);
     addFenceRun(-1078, -730, -1078, -432);
 
-    // --- MASSIVE MULTI-SPECIES LAYERED FORESTS (1,150+ instanced trees, shrubs, rocks & logs!) ---
+    // --- SUNLIT OPEN WILDFLOWER MEADOWS + MASSIVE DENSE OUTER FORESTS (2,300+ trees!) ---
+    const meadowZones: { x: number; z: number; rx: number; rz: number }[] = [
+      { x: -1085, z: -120, rx: 110, rz: 95 },  // West outer valley meadow
+      { x: -1120, z: 720, rx: 115, rz: 105 },  // Southwest cedar glade meadow
+      { x: -450, z: -1200, rx: 150, rz: 85 },  // North-West alpine meadow
+      { x: 460, z: -1190, rx: 145, rz: 90 },   // North-East rolling meadow
+      { x: 350, z: 1210, rx: 165, rz: 95 },    // South meadow glade
+      { x: -780, z: 1190, rx: 145, rz: 90 },   // Southwest shore meadow
+    ];
+    const inMeadow = (x: number, z: number): boolean => {
+      for (const m of meadowZones) {
+        const dx = (x - m.x) / m.rx;
+        const dz = (z - m.z) / m.rz;
+        if (dx * dx + dz * dz < 1.0) return true;
+      }
+      return false;
+    };
+
     const forestZones: { x0: number; x1: number; z0: number; z1: number; attempts: number; pineBias: number }[] = [
-      // Huge West Outer Deep Forest «Кедровый бор»
-      { x0: -1135, x1: -904, z0: -380, z1: 880, attempts: 380, pineBias: 0.62 },
+      // Huge West Outer Deep Forest «Кедровый бор» & far outer wilderness (-1425..-904)
+      { x0: -1425, x1: -904, z0: -380, z1: 1330, attempts: 720, pineBias: 0.64 },
+      { x0: -1425, x1: -1110, z0: -1330, z1: -380, attempts: 420, pineBias: 0.66 },
       // West Peninsula inner wild woodland around «Тихие Пруды» & «Солнечный луг»
       { x0: -1120, x1: -340, z0: 215, z1: 432, attempts: 240, pineBias: 0.48 },
-      { x0: -1120, x1: -340, z0: 858, z1: 1060, attempts: 230, pineBias: 0.52 },
-      // Huge North Foothills Pine & Birch Forest
-      { x0: -1020, x1: 1020, z0: -1060, z1: -862, attempts: 420, pineBias: 0.65 },
-      // South Outer Deep Forest
-      { x0: -320, x1: 880, z0: 862, z1: 1060, attempts: 260, pineBias: 0.42 },
+      { x0: -1120, x1: -340, z0: 858, z1: 1330, attempts: 440, pineBias: 0.54 },
+      // Huge North Foothills & Deep Outer Pine/Birch Forest (-1350..-862 Z)
+      { x0: -1380, x1: 1135, z0: -1350, z1: -862, attempts: 860, pineBias: 0.65 },
+      // South Outer Deep Forest (862..1350 Z)
+      { x0: -320, x1: 1135, z0: 862, z1: 1350, attempts: 560, pineBias: 0.48 },
       // East & Southeast Coastal Woods
-      { x0: 904, x1: 1135, z0: 215, z1: 920, attempts: 250, pineBias: 0.55 },
+      { x0: 904, x1: 1145, z0: 215, z1: 1280, attempts: 380, pineBias: 0.55 },
       // North Valley green belts around «Ольховка»
       { x0: -310, x1: 310, z0: -830, z1: -340, attempts: 150, pineBias: 0.32 },
       // Factory Island northern green buffer belt
@@ -5175,8 +5993,9 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
       for (let i = 0; i < zDef.attempts; i++) {
         const tx = zDef.x0 + rRand() * (zDef.x1 - zDef.x0);
         const tz = zDef.z0 + rRand() * (zDef.z1 - zDef.z0);
-        const s = 0.85 + rRand() * 0.65;
-        if (!isRuralFree(tx, tz, 2.2 * s, 2.2 * s, true)) continue;
+        if (inMeadow(tx, tz)) continue; // Leave sunny open wildflower meadows treeless!
+        const s = 0.85 + rRand() * 0.7;
+        if (!isRuralFree(tx, tz, 2.0 * s, 2.0 * s, true)) continue;
         // Soft natural spacing against already placed farm/forest trees so canopies interlock naturally without stacking
         const roll = rRand();
         if (roll < zDef.pineBias) {
@@ -5234,7 +6053,7 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
       const c2I = new THREE.InstancedMesh(cone2Geo, pineNeedleMat, pineList.length);
       const c3I = new THREE.InstancedMesh(cone3Geo, pineNeedleMat, pineList.length);
       pineList.forEach((p, i) => {
-        dummy.position.set(p.x, 0, p.z);
+        dummy.position.set(p.x, terrainHeightAt(p.x, p.z) - 0.15, p.z);
         dummy.rotation.set(0, i * 0.9, 0);
         dummy.scale.setScalar(p.s);
         dummy.updateMatrix();
@@ -5264,7 +6083,7 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
       const c1I = new THREE.InstancedMesh(oCrown1, pineNeedleMat, oakList.length);
       const c2I = new THREE.InstancedMesh(oCrown2, pineNeedleMat, oakList.length);
       oakList.forEach((o, i) => {
-        dummy.position.set(o.x, 0, o.z);
+        dummy.position.set(o.x, terrainHeightAt(o.x, o.z) - 0.15, o.z);
         dummy.rotation.set(0, i * 1.37, 0);
         dummy.scale.setScalar(o.s);
         dummy.updateMatrix();
@@ -5287,7 +6106,7 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
       const tI = new THREE.InstancedMesh(bTrunkGeo, birchBarkMat, birchList.length);
       const cI = new THREE.InstancedMesh(bCrownGeo, pineNeedleMat, birchList.length);
       birchList.forEach((b, i) => {
-        dummy.position.set(b.x, 0, b.z);
+        dummy.position.set(b.x, terrainHeightAt(b.x, b.z) - 0.15, b.z);
         dummy.rotation.set(0, i * 1.71, 0);
         dummy.scale.setScalar(b.s);
         dummy.updateMatrix();
@@ -5311,7 +6130,7 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
       const srI = new THREE.InstancedMesh(soilRingGeo, soilMat, orchardTrees.length);
       const fI = new THREE.InstancedMesh(fGeo, new THREE.MeshStandardMaterial({ roughness: 0.6 }), orchardTrees.length);
       orchardTrees.forEach((t, i) => {
-        dummy.position.set(t.x, 0, t.z);
+        dummy.position.set(t.x, terrainHeightAt(t.x, t.z) - 0.08, t.z);
         dummy.rotation.set(0, i * 1.1, 0);
         dummy.scale.setScalar(t.s);
         dummy.updateMatrix();
@@ -5333,7 +6152,7 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
       const bushGeo = new THREE.DodecahedronGeometry(1.0, 0);
       const bI = new THREE.InstancedMesh(bushGeo, pineNeedleMat, bushList.length);
       bushList.forEach((b, i) => {
-        dummy.position.set(b.x, b.sy * 0.45, b.z);
+        dummy.position.set(b.x, terrainHeightAt(b.x, b.z) + b.sy * 0.4, b.z);
         dummy.rotation.set(0, i * 0.77, 0);
         dummy.scale.set(b.sx, b.sy, b.sz);
         dummy.updateMatrix();
@@ -5349,7 +6168,7 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
       const rockGeo = new THREE.DodecahedronGeometry(1.0, 0);
       const rI = new THREE.InstancedMesh(rockGeo, mossRockMat, boulderList.length);
       boulderList.forEach((r, i) => {
-        dummy.position.set(r.x, r.sy * 0.36, r.z);
+        dummy.position.set(r.x, terrainHeightAt(r.x, r.z) + r.sy * 0.32, r.z);
         dummy.rotation.set(0.2, r.ry, 0.15);
         dummy.scale.set(r.sx, r.sy, r.sz);
         dummy.updateMatrix();
@@ -5363,7 +6182,7 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
       const logGeo = new THREE.CylinderGeometry(0.32, 0.36, 1, 7).rotateZ(Math.PI / 2);
       const lI = new THREE.InstancedMesh(logGeo, trunkMat, fallenLogList.length);
       fallenLogList.forEach((l, i) => {
-        dummy.position.set(l.x, 0.28, l.z);
+        dummy.position.set(l.x, terrainHeightAt(l.x, l.z) + 0.25, l.z);
         dummy.rotation.set(0, l.ry, 0);
         dummy.scale.set(l.len, 1, 1);
         dummy.updateMatrix();
@@ -5377,7 +6196,7 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
       const fpGeo = new THREE.BoxGeometry(0.22, 1.35, 0.22).translate(0, 0.67, 0);
       const fpI = new THREE.InstancedMesh(fpGeo, fenceWoodMat, fencePosts.length);
       fencePosts.forEach((p, i) => {
-        dummy.position.set(p.x, 0, p.z);
+        dummy.position.set(p.x, terrainHeightAt(p.x, p.z) - 0.1, p.z);
         dummy.rotation.set(0, 0, 0);
         dummy.scale.set(1, p.h / 1.35, 1);
         dummy.updateMatrix();
@@ -5428,20 +6247,271 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
       hsI.computeBoundingSphere();
       detailGroup.add(hsI);
     }
+
+    // --- SUNLIT WILDFLOWER MEADOW TUFTS & BLOOMS ---
+    const grassTuftItems: { x: number; z: number; s: number; color: number }[] = [];
+    const wildFlowerItems: { x: number; z: number; s: number; color: number }[] = [];
+    const grassColors = [0x4d7c0f, 0x65a30d, 0x84cc16, 0x16a34a, 0x22c55e];
+    const flowerColors = [0xfef08a, 0xfacc15, 0xf472b6, 0xc084fc, 0xf8fafc, 0xfb923c];
+    for (const mz of meadowZones) {
+      for (let gi = 0; gi < 240; gi++) {
+        const ang = rRand() * Math.PI * 2;
+        const rad = Math.sqrt(rRand());
+        const gx = mz.x + Math.cos(ang) * mz.rx * 0.92 * rad;
+        const gz = mz.z + Math.sin(ang) * mz.rz * 0.92 * rad;
+        if (!onLandSafe(gx, gz, 18) || isDeepWater(gx, gz) || hitsRoad(gx, gz, 2.2) || hitsMountain(gx, gz, 4)) continue;
+        grassTuftItems.push({ x: gx, z: gz, s: 0.7 + rRand() * 0.85, color: rPick(grassColors) });
+        if (rRand() < 0.52) {
+          wildFlowerItems.push({ x: gx + (rRand() - 0.5) * 0.9, z: gz + (rRand() - 0.5) * 0.9, s: 0.75 + rRand() * 0.65, color: rPick(flowerColors) });
+        }
+      }
+    }
+    if (grassTuftItems.length > 0) {
+      const tuftGeo = new THREE.ConeGeometry(0.45, 0.85, 5).translate(0, 0.4, 0);
+      const tuftMat = new THREE.MeshStandardMaterial({ roughness: 0.9 });
+      const tuftInst = new THREE.InstancedMesh(tuftGeo, tuftMat, grassTuftItems.length);
+      grassTuftItems.forEach((g, i) => {
+        dummy.position.set(g.x, terrainHeightAt(g.x, g.z) - 0.06, g.z);
+        dummy.rotation.set(0, i * 0.61, 0);
+        dummy.scale.set(g.s, g.s * 0.95, g.s);
+        dummy.updateMatrix();
+        tuftInst.setMatrixAt(i, dummy.matrix);
+        colObj.setHex(g.color);
+        tuftInst.setColorAt(i, colObj);
+      });
+      tuftInst.computeBoundingSphere();
+      detailGroup.add(tuftInst);
+    }
+    if (wildFlowerItems.length > 0) {
+      const flGeo = new THREE.DodecahedronGeometry(0.22, 0).translate(0, 0.65, 0);
+      const flMat = new THREE.MeshStandardMaterial({ roughness: 0.65 });
+      const flInst = new THREE.InstancedMesh(flGeo, flMat, wildFlowerItems.length);
+      wildFlowerItems.forEach((f, i) => {
+        dummy.position.set(f.x, terrainHeightAt(f.x, f.z) - 0.04, f.z);
+        dummy.rotation.set(0, i * 1.1, 0);
+        dummy.scale.setScalar(f.s);
+        dummy.updateMatrix();
+        flInst.setMatrixAt(i, dummy.matrix);
+        colObj.setHex(f.color);
+        flInst.setColorAt(i, colObj);
+      });
+      flInst.computeBoundingSphere();
+      detailGroup.add(flInst);
+    }
   }
+
+  // === 11. DYNAMIC RAIN PUDDLES, WASHED-OUT OFF-ROAD MUD POOLS & WEATHER GRIP ===
+  const worldPuddles: WorldPuddle[] = [];
+  const rainPuddleEntries: { x: number; y: number; z: number; r: number; rx: number; rz: number }[] = [];
+  const mudWashEntries: { x: number; y: number; z: number; r: number; rx: number; rz: number }[] = [];
+
+  {
+    let pSeed = 613579;
+    const pRand = () => {
+      pSeed = (pSeed * 1664525 + 1013904223) >>> 0;
+      return pSeed / 4294967296;
+    };
+
+    for (const seg of ROAD_SEGMENTS) {
+      if (seg.kind === 'bridge' || seg.start > 1180) continue;
+      if (seg.kind === 'dirt') {
+        // Frequent mud washout pools along countryside dirt tracks
+        const step = 48;
+        for (let pos = seg.start + 24; pos <= seg.end - 24; pos += step) {
+          if (pRand() > 0.72) continue;
+          const jitter = (pRand() - 0.5) * 14;
+          const lat = (pRand() - 0.5) * (seg.width * 0.58);
+          const px = seg.axis === 'x' ? pos + jitter : seg.coord + lat;
+          const pz = seg.axis === 'x' ? seg.coord + lat : pos + jitter;
+          if (isDeepWater(px, pz)) continue;
+          const rad = 2.8 + pRand() * 2.6;
+          const gy = groundHeightAt(px, pz, 0) + 0.032;
+          const sx = (groundHeightAt(px + 2, pz, 0) - groundHeightAt(px - 2, pz, 0)) / 4;
+          const sz = (groundHeightAt(px, pz + 2, 0) - groundHeightAt(px, pz - 2, 0)) / 4;
+          worldPuddles.push({ x: px, z: pz, radius: rad, isMud: true });
+          mudWashEntries.push({ x: px, y: gy, z: pz, r: rad, rx: Math.atan(sz), rz: -Math.atan(sx) });
+        }
+      } else {
+        // City/highway asphalt rainwater puddles
+        const step = seg.kind === 'highway' ? 76 : 64;
+        for (let pos = seg.start + 22; pos <= seg.end - 22; pos += step) {
+          if (pRand() > 0.42) continue;
+          const jitter = (pRand() - 0.5) * 16;
+          const lat = (pRand() - 0.5) * Math.max(2, seg.width - 3.6);
+          const px = seg.axis === 'x' ? pos + jitter : seg.coord + lat;
+          const pz = seg.axis === 'x' ? seg.coord + lat : pos + jitter;
+          if (isDeepWater(px, pz)) continue;
+          if (Math.abs(px - 40) < 15 && pz > 158 && pz < 402) continue;
+          const rad = 2.1 + pRand() * 1.9;
+          const gy = groundHeightAt(px, pz, 0) + 0.028;
+          const sx = (groundHeightAt(px + 2, pz, 0) - groundHeightAt(px - 2, pz, 0)) / 4;
+          const sz = (groundHeightAt(px, pz + 2, 0) - groundHeightAt(px, pz - 2, 0)) / 4;
+          worldPuddles.push({ x: px, z: pz, radius: rad, isMud: false });
+          rainPuddleEntries.push({ x: px, y: gy, z: pz, r: rad, rx: Math.atan(sz), rz: -Math.atan(sx) });
+        }
+      }
+    }
+  }
+
+  const puddleGeo = new THREE.CircleGeometry(1, 14).rotateX(-Math.PI / 2);
+  const puddleMat = new THREE.MeshStandardMaterial({
+    color: 0x334155,
+    roughness: 0.05,
+    metalness: 0.72,
+    transparent: true,
+    opacity: 0.0,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -6,
+    polygonOffsetUnits: -6,
+  });
+  const puddleInst = new THREE.InstancedMesh(puddleGeo, puddleMat, Math.max(1, rainPuddleEntries.length));
+  puddleInst.visible = false;
+  puddleInst.receiveShadow = true;
+
+  const mudPoolMat = new THREE.MeshStandardMaterial({
+    color: 0x422a17,
+    roughness: 0.16,
+    metalness: 0.35,
+    transparent: true,
+    opacity: 0.0,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -6,
+    polygonOffsetUnits: -6,
+  });
+  const mudPoolInst = new THREE.InstancedMesh(puddleGeo, mudPoolMat, Math.max(1, mudWashEntries.length));
+  mudPoolInst.visible = false;
+  mudPoolInst.receiveShadow = true;
+
+  group.add(puddleInst, mudPoolInst);
+
+  const puddleDummy = new THREE.Object3D();
+  const syncPuddleMatrices = (wetScale: number) => {
+    for (let i = 0; i < rainPuddleEntries.length; i++) {
+      const p = rainPuddleEntries[i];
+      puddleDummy.position.set(p.x, p.y, p.z);
+      puddleDummy.rotation.set(p.rx, 0, p.rz);
+      puddleDummy.scale.set(p.r * wetScale, 1, p.r * wetScale * 0.86);
+      puddleDummy.updateMatrix();
+      puddleInst.setMatrixAt(i, puddleDummy.matrix);
+    }
+    puddleInst.instanceMatrix.needsUpdate = true;
+    for (let i = 0; i < mudWashEntries.length; i++) {
+      const p = mudWashEntries[i];
+      puddleDummy.position.set(p.x, p.y, p.z);
+      puddleDummy.rotation.set(p.rx, 0, p.rz);
+      puddleDummy.scale.set(p.r * (0.45 + 0.55 * wetScale), 1, p.r * (0.45 + 0.55 * wetScale) * 0.88);
+      puddleDummy.updateMatrix();
+      mudPoolInst.setMatrixAt(i, puddleDummy.matrix);
+    }
+    mudPoolInst.instanceMatrix.needsUpdate = true;
+  };
+  syncPuddleMatrices(0.01);
+
+  const allRoadMats = Array.from(roadMatCache.values());
+  const dryRoadColor = new THREE.Color(0xffffff);
+  const wetRoadColor = new THREE.Color(0x9ca3af);
+  const dryInterColor = new THREE.Color(0x1e2229);
+  const wetInterColor = new THREE.Color(0x101318);
+  const dryDirtColor = new THREE.Color(0x8c7051);
+  const mudDirtColor = new THREE.Color(0x4b3019);
+  let lastAppliedWetness = -1;
+
+  const updateWeatherVisuals = (wetness: number) => {
+    const w = THREE.MathUtils.clamp(wetness, 0, 1);
+    if (Math.abs(w - lastAppliedWetness) < 0.015) return;
+    lastAppliedWetness = w;
+
+    for (let i = 0; i < allRoadMats.length; i++) {
+      const rm = allRoadMats[i];
+      rm.roughness = 0.74 - w * 0.52;
+      rm.metalness = 0.08 + w * 0.24;
+      rm.color.copy(dryRoadColor).lerp(wetRoadColor, w * 0.75);
+    }
+    interMat.roughness = 0.84 - w * 0.56;
+    interMat.metalness = w * 0.28;
+    interMat.color.copy(dryInterColor).lerp(wetInterColor, w);
+
+    // Countryside dirt roads wash out into dark glossy liquid mud when wet!
+    dirtRoadMat.roughness = 0.95 - w * 0.72;
+    dirtRoadMat.metalness = w * 0.22;
+    dirtRoadMat.color.copy(dryDirtColor).lerp(mudDirtColor, w);
+
+    const showPuddles = w > 0.08;
+    puddleInst.visible = showPuddles;
+    mudPoolInst.visible = w > 0.05;
+    if (showPuddles || w > 0.05) {
+      const wetScale = Math.min(1.05, 0.25 + w * 0.8);
+      puddleMat.opacity = THREE.MathUtils.clamp((w - 0.08) * 0.78, 0, 0.72);
+      mudPoolMat.opacity = THREE.MathUtils.clamp((w - 0.05) * 0.92, 0, 0.86);
+      syncPuddleMatrices(wetScale);
+    }
+  };
+
+  const getSurfaceAt = (x: number, z: number, wetness: number): { surface: SurfaceKind; puddleDepth: number; onDirt: boolean } => {
+    const w = THREE.MathUtils.clamp(wetness, 0, 1);
+    let onDirtRoad = false;
+    let onPavedRoad = false;
+    for (let i = 0; i < ROAD_SEGMENTS.length; i++) {
+      const seg = ROAD_SEGMENTS[i];
+      const hw = seg.width * 0.5;
+      if (isPointOnRoadSegment(x, z, seg, 0.5)) {
+        if (seg.kind === 'dirt') onDirtRoad = true;
+        else onPavedRoad = true;
+      } else if (seg.sidewalk > 0 && isPointOnRoadSegment(x, z, seg, seg.sidewalk)) {
+        onPavedRoad = true;
+      }
+      void hw;
+    }
+
+    // Check puddles & mud washout pools
+    if (w > 0.14) {
+      const activeScale = 0.25 + w * 0.8;
+      for (let i = 0; i < worldPuddles.length; i++) {
+        const p = worldPuddles[i];
+        const effR = p.radius * activeScale;
+        const dist = Math.hypot(x - p.x, z - p.z);
+        if (dist < effR) {
+          const depth = w * (1 - dist / effR);
+          if (p.isMud) {
+            return { surface: 'mud', puddleDepth: depth, onDirt: true };
+          }
+          return { surface: 'puddle', puddleDepth: depth, onDirt: false };
+        }
+      }
+    }
+
+    // Off-road countryside terrain or dirt road turns into liquid mud when soaked!
+    const inOffRoadTerrain = !onPavedRoad && !isDeepWater(x, z) && x < 1220;
+    if (onDirtRoad) {
+      if (w >= 0.32) return { surface: 'mud', puddleDepth: w * 0.65, onDirt: true };
+      return { surface: 'dirt', puddleDepth: 0, onDirt: true };
+    }
+    if (inOffRoadTerrain && (Math.abs(x) > 840 || Math.abs(z) > 810 || x < -310 && z > 320 || Math.abs(x) < 300 && z < -340)) {
+      if (w >= 0.42) return { surface: 'mud', puddleDepth: w * 0.5, onDirt: true };
+      return { surface: 'dirt', puddleDepth: 0, onDirt: true };
+    }
+    if (w >= 0.22) {
+      return { surface: 'wet', puddleDepth: 0, onDirt: false };
+    }
+    return { surface: 'dry', puddleDepth: 0, onDirt: false };
+  };
 
   return {
     group,
     detailGroup,
     colliders,
     buildings,
+    hospitals,
+    gasStations,
     shopBeacons,
     ramps,
     lampPosts,
     roadCoords: ROAD_COORDS,
     majorRoadsX: ALL_ROADS_X,
     majorRoadsZ: ALL_ROADS_Z,
-    cityBounds: { minX: -1120, maxX: 1920, minZ: -1060, maxZ: 1060 },
+    cityBounds: { minX: -1430, maxX: 1920, minZ: -1380, maxZ: 1380 },
     streetLampGlowMat,
     streetLampPoolMat,
     trafficSignalMats,
@@ -5450,13 +6520,19 @@ export function buildOpenWorld(textures: ProceduralTextures): WorldData {
     oceanUniforms,
     factorySmokePuffs,
     mountains: hillSpecs,
-    roadMats: Array.from(roadMatCache.values()),
+    roadMats: allRoadMats,
+    dirtRoadMat,
+    worldPuddles,
     districtAt,
     zoneProfileAt,
+    terrainHeightAt,
     groundHeightAt,
+    getSurfaceAt,
+    updateWeatherVisuals,
     isDeepWater,
     getWaterSurfaceY,
     getStuntRampProgress,
     getBridgeSlopePitch,
   };
 }
+

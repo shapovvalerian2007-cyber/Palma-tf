@@ -1,4 +1,4 @@
-import { Bus, Car, Clapperboard, Crosshair, DoorOpen, Flag, HeartPulse, Maximize2, Menu, Music, Pause, Play, Radio, Scissors, Settings, Shirt, SkipBack, SkipForward, Smartphone, Star, Utensils, X } from 'lucide-react';
+import { Banknote, Bus, Car, Clapperboard, Crosshair, DoorOpen, Dumbbell, Flag, Fuel, HeartPulse, Maximize2, Menu, Music, Pause, Play, Radio, Scissors, Settings, Shirt, ShoppingBasket, SkipBack, SkipForward, Smartphone, Star, Utensils, X } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { MISSIONS } from './game/missions';
 import { CutsceneOverlay } from './components/CutsceneOverlay';
@@ -89,9 +89,11 @@ export default function App() {
   const [storyOpen, setStoryOpen] = useState(false);
   const [shopOpen, setShopOpen] = useState(false);
   const [phoneOpen, setPhoneOpen] = useState(false);
+  const [phoneInitialApp, setPhoneInitialApp] = useState<'maps' | null>(null);
   const [pauseMenuOpen, setPauseMenuOpen] = useState(false);
   const [hudMenuOpen, setHudMenuOpen] = useState(false);
   const [weaponBarOpen, setWeaponBarOpen] = useState(false);
+  const [radioExpanded, setRadioExpanded] = useState(false);
   const [portraitImgError, setPortraitImgError] = useState(false);
   const [appScreen, setAppScreen] = useState<'menu' | 'loading' | 'playing'>('menu');
   const [loadingModeLabel, setLoadingModeLabel] = useState('НОВАЯ ИГРА');
@@ -108,6 +110,7 @@ export default function App() {
         return;
       }
       if (e.code === 'KeyP') {
+        setPhoneInitialApp(null);
         setPhoneOpen((open) => {
           const next = !open;
           if (next) {
@@ -116,6 +119,11 @@ export default function App() {
           }
           return next;
         });
+      } else if (e.code === 'KeyM') {
+        engineRef.current?.setAiming(false);
+        engineRef.current?.setInput({ moveX: 0, moveY: 0, attack: false, sprint: false });
+        setPhoneInitialApp('maps');
+        setPhoneOpen(true);
       } else if (e.code === 'Escape' && phoneOpen) {
         setPhoneOpen(false);
       }
@@ -211,6 +219,11 @@ export default function App() {
     <div className="relative w-full h-full bg-zinc-950 overflow-hidden">
       <div ref={mountRef} className="absolute inset-0 z-0" />
 
+      {/* Subtle Underwater Atmospheric Tint */}
+      {appScreen === 'playing' && hud.isUnderwater && (
+        <div className="absolute inset-0 z-[5] pointer-events-none bg-cyan-950/45 shadow-[inset_0_0_90px_rgba(6,182,212,0.5)]" />
+      )}
+
       {appScreen === 'playing' && !hud.activeCutscene && !pauseMenuOpen && !hud.isDancing && (
         <TouchControls
           engineRef={engineRef}
@@ -230,7 +243,16 @@ export default function App() {
       {/* TOP-LEFT HUD: Minimap + Compact Buttons + District / Interior / Mission */}
       {appScreen === 'playing' && !hud.activeCutscene && !pauseMenuOpen && (
       <div className="absolute top-2.5 left-2.5 lg:top-4 lg:left-4 z-20 flex flex-col sm:flex-row items-start gap-1.5 sm:gap-2 lg:gap-2.5 pointer-events-none max-w-[calc(100vw-200px)] sm:max-w-[calc(100vw-230px)] lg:max-w-[50vw]">
-        <Minimap hud={hud} />
+        <Minimap
+          hud={hud}
+          onOpenMap={() => {
+            setHudMenuOpen(false);
+            engineRef.current?.setAiming(false);
+            engineRef.current?.setInput({ moveX: 0, moveY: 0, attack: false, sprint: false });
+            setPhoneInitialApp('maps');
+            setPhoneOpen(true);
+          }}
+        />
 
         <div className="flex flex-col gap-1 pointer-events-auto min-w-0 relative">
           <div className="flex items-center gap-1.5">
@@ -254,6 +276,7 @@ export default function App() {
                 setHudMenuOpen(false);
                 engineRef.current?.setAiming(false);
                 engineRef.current?.setInput({ moveX: 0, moveY: 0, attack: false, sprint: false });
+                setPhoneInitialApp(null);
                 setPhoneOpen(true);
               }}
               className="w-10 h-10 lg:w-11 lg:h-11 aspect-square rounded-xl bg-sky-600/95 border border-sky-300/70 text-white hover:bg-sky-500 flex items-center justify-center shadow-md active:scale-95 shrink-0"
@@ -363,6 +386,22 @@ export default function App() {
             )}
           </div>
 
+          {hud.waypoint && !hud.taxiState?.activeOrder && (
+            <div className="px-2 py-0.5 rounded-lg bg-fuchsia-950/90 border border-fuchsia-400/50 text-[10px] lg:text-[11px] text-fuchsia-200 font-semibold flex items-center gap-1.5 max-w-[190px] sm:max-w-[260px]">
+              <span className="truncate">
+                ★ {hud.waypoint.label} · {hud.gpsTarget?.distance ?? 0}м
+              </span>
+              <button
+                type="button"
+                onClick={() => engineRef.current?.clearGpsWaypoint()}
+                className="text-fuchsia-300 hover:text-white shrink-0"
+                aria-label="Убрать метку"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            </div>
+          )}
+
           {hud.mission && (
             <div className="px-2 py-1 rounded-lg bg-zinc-950/85 border border-amber-400/40 text-[10px] lg:text-xs text-zinc-100 flex flex-col gap-0.5 max-w-[200px] sm:max-w-[250px] lg:max-w-[270px]">
               <div className="flex items-center gap-1.5 font-semibold text-amber-400 truncate">
@@ -426,6 +465,26 @@ export default function App() {
                   style={{ width: `${hud.armor}%` }}
                 />
               </div>
+              {!hud.inVehicle && ((hud.stamina ?? 100) < 99 || hud.isSprinting) && (
+                <div className="w-full h-1 lg:h-1.5 bg-zinc-800 rounded-sm overflow-hidden" title="Выносливость">
+                  <div
+                    className={`h-full transition-all duration-100 ${
+                      hud.staminaExhausted ? 'bg-amber-500' : 'bg-emerald-400'
+                    }`}
+                    style={{ width: `${Math.max(0, Math.min(100, hud.stamina ?? 100))}%` }}
+                  />
+                </div>
+              )}
+              {(hud.isUnderwater || (hud.oxygen ?? 100) < 99) && (
+                <div className="w-full h-1.5 lg:h-2 bg-zinc-900 rounded-sm overflow-hidden" title="Кислород">
+                  <div
+                    className={`h-full transition-all duration-100 ${
+                      (hud.oxygen ?? 100) < 25 ? 'bg-rose-400 animate-pulse' : 'bg-cyan-300'
+                    }`}
+                    style={{ width: `${Math.max(0, Math.min(100, hud.oxygen ?? 100))}%` }}
+                  />
+                </div>
+              )}
             </div>
 
             <div className="flex items-center gap-0.5 lg:gap-1 px-1">
@@ -533,6 +592,22 @@ export default function App() {
         </div>
       )}
 
+      {/* Active Robbery Progress Bar */}
+      {appScreen === 'playing' && !pauseMenuOpen && !hud.activeCutscene && hud.robbableTarget?.active && !hud.wasted && !hud.busted && (
+        <div className="absolute top-24 left-1/2 -translate-x-1/2 z-20 w-64 bg-zinc-950/92 border border-red-500/75 rounded-xl p-2.5 pointer-events-none shadow-xl">
+          <div className="flex items-center justify-between text-[11px] font-bold text-red-300 mb-1">
+            <span className="truncate">ОГРАБЛЕНИЕ: {hud.robbableTarget.name}</span>
+            <span className="font-mono-num shrink-0">{Math.round(hud.robbableTarget.progress * 100)}%</span>
+          </div>
+          <div className="w-full h-2 bg-zinc-800 rounded-full overflow-hidden">
+            <div
+              className="h-full bg-gradient-to-r from-amber-400 to-red-500 transition-all duration-100"
+              style={{ width: `${Math.round(hud.robbableTarget.progress * 100)}%` }}
+            />
+          </div>
+        </div>
+      )}
+
       {/* Center Toast */}
       {appScreen === 'playing' && !pauseMenuOpen && !hud.activeCutscene && hud.toastText && !hud.wasted && !hud.busted && (
         <div className="absolute top-14 left-1/2 -translate-x-1/2 z-20 max-w-[85vw] px-3.5 py-1.5 rounded-xl bg-zinc-950/85 border border-amber-400/40 text-amber-300 text-xs lg:text-sm font-semibold text-center pointer-events-none shadow-lg">
@@ -543,52 +618,79 @@ export default function App() {
       {/* Active Radio FM, Bus Ride, Client Taxi & Driver Job HUD Widgets */}
       {appScreen === 'playing' && !pauseMenuOpen && !hud.activeCutscene && !hud.wasted && !hud.busted && (
         <div className="absolute top-[98px] right-2.5 lg:top-4 lg:right-auto lg:left-1/2 lg:-translate-x-1/2 z-20 flex flex-col items-end lg:items-center gap-1.5 pointer-events-none max-w-[260px] lg:max-w-sm">
-          {/* Radio FM Bar (shown in any vehicle or while radio is actively playing) */}
+          {/* Radio FM Square Toggle (expands into player bar on tap so it never overlaps tabs!) */}
           {(hud.inVehicle || hud.radio?.playing) && hud.radio && (
-            <div className="pointer-events-auto flex items-center gap-1.5 bg-zinc-950/90 border border-white/20 rounded-2xl px-2.5 py-1.5 shadow-lg">
-              <Radio className={`w-4 h-4 shrink-0 ${hud.radio.playing ? 'text-rose-400' : 'text-zinc-400'}`} />
+            radioExpanded ? (
+              <div className="pointer-events-auto flex items-center gap-1.5 bg-zinc-950/92 border border-white/25 rounded-2xl px-2.5 py-1.5 shadow-xl">
+                <Radio className={`w-4 h-4 shrink-0 ${hud.radio.playing ? 'text-rose-400 animate-pulse' : 'text-zinc-400'}`} />
+                <button
+                  type="button"
+                  onClick={() => {
+                    const idx = RADIO_GENRES.findIndex((g) => g.id === hud.radio?.genreId);
+                    const next = RADIO_GENRES[(idx + 1 + RADIO_GENRES.length) % RADIO_GENRES.length];
+                    engineRef.current?.getAudio().setRadioGenre(next.id, true);
+                  }}
+                  className="min-w-0 max-w-[108px] sm:max-w-[148px] px-1 py-0.5 text-left hover:opacity-85 active:scale-95"
+                  title="Нажмите для смены жанра"
+                >
+                  <div className="text-xs font-bold text-white truncate">
+                    {hud.radio.playing ? hud.radio.stationName : 'Радио [R]'}
+                  </div>
+                  <div className="text-[10px] text-amber-300/95 truncate">
+                    {hud.radio.loading ? 'Подключение...' : `${hud.radio.genreName} ↻`}
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => engineRef.current?.getAudio().prevRadioStation()}
+                  className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-white/10 hover:bg-white/20 text-zinc-100 flex items-center justify-center active:scale-95"
+                  aria-label="Пред. волна"
+                >
+                  <SkipBack className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => engineRef.current?.getAudio().toggleRadio()}
+                  className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-rose-500/90 hover:bg-rose-400 text-white flex items-center justify-center shadow active:scale-95"
+                  aria-label="Радио старт/стоп"
+                >
+                  {hud.radio.playing ? <Pause className="w-4 h-4 sm:w-5 sm:h-5" /> : <Play className="w-4 h-4 sm:w-5 sm:h-5 ml-0.5" />}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => engineRef.current?.getAudio().nextRadioStation()}
+                  className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-white/10 hover:bg-white/20 text-zinc-100 flex items-center justify-center active:scale-95"
+                  aria-label="След. волна"
+                >
+                  <SkipForward className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRadioExpanded(false)}
+                  className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-white/10 hover:bg-white/20 text-zinc-300 flex items-center justify-center active:scale-95"
+                  aria-label="Свернуть радио"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            ) : (
               <button
                 type="button"
-                onClick={() => {
-                  const idx = RADIO_GENRES.findIndex((g) => g.id === hud.radio?.genreId);
-                  const next = RADIO_GENRES[(idx + 1 + RADIO_GENRES.length) % RADIO_GENRES.length];
-                  engineRef.current?.getAudio().setRadioGenre(next.id, true);
-                }}
-                className="min-w-0 max-w-[115px] sm:max-w-[155px] px-1 py-1 text-left hover:opacity-85 active:scale-95"
-                title="Нажмите для смены жанра"
+                onClick={() => setRadioExpanded(true)}
+                aria-label="Открыть радио"
+                title={hud.radio.playing ? `${hud.radio.stationName} (${hud.radio.genreName})` : 'Радио [R]'}
+                className={`pointer-events-auto relative w-10 h-10 lg:w-11 lg:h-11 aspect-square rounded-xl border flex items-center justify-center shadow-lg transition-transform active:scale-95 ${
+                  hud.radio.playing
+                    ? 'bg-rose-950/90 border-rose-400/75 text-rose-300'
+                    : 'bg-zinc-950/90 border-white/25 text-zinc-200 hover:bg-zinc-900'
+                }`}
               >
-                <div className="text-xs font-bold text-white truncate">
-                  {hud.radio.playing ? hud.radio.stationName : 'Радио [R]'}
-                </div>
-                <div className="text-[10px] text-amber-300/95 truncate">
-                  {hud.radio.loading ? 'Подключение...' : `${hud.radio.genreName} ↻`}
-                </div>
+                <Radio className="w-5 h-5" />
+                {hud.radio.playing && (
+                  <span className="absolute top-1 right-1 w-2 h-2 rounded-full bg-rose-400 animate-pulse" />
+                )}
               </button>
-              <button
-                type="button"
-                onClick={() => engineRef.current?.getAudio().prevRadioStation()}
-                className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-white/10 hover:bg-white/20 text-zinc-100 flex items-center justify-center active:scale-95"
-                aria-label="Пред. волна"
-              >
-                <SkipBack className="w-4 h-4 sm:w-5 sm:h-5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => engineRef.current?.getAudio().toggleRadio()}
-                className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl bg-rose-500/85 hover:bg-rose-400 text-white flex items-center justify-center shadow active:scale-95"
-                aria-label="Радио старт/стоп"
-              >
-                {hud.radio.playing ? <Pause className="w-5 h-5" /> : <Play className="w-5 h-5 ml-0.5" />}
-              </button>
-              <button
-                type="button"
-                onClick={() => engineRef.current?.getAudio().nextRadioStation()}
-                className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-white/10 hover:bg-white/20 text-zinc-100 flex items-center justify-center active:scale-95"
-                aria-label="След. волна"
-              >
-                <SkipForward className="w-4 h-4 sm:w-5 sm:h-5" />
-              </button>
-            </div>
+            )
           )}
 
           {/* Active Bus Passenger Info */}
@@ -645,17 +747,37 @@ export default function App() {
 
           {/* Active Taxi Driver Order */}
           {hud.taxiState?.activeOrder && (
-            <div className="pointer-events-auto w-full bg-emerald-950/90 border border-emerald-400/55 rounded-xl px-3 py-2 shadow-lg">
-              <div className="flex items-center justify-between gap-2 text-xs font-bold text-emerald-300">
-                <span className="truncate">
+            <div
+              className={`pointer-events-auto w-full rounded-xl px-3 py-2 shadow-lg border ${
+                hud.taxiState.activeOrder.isExpress
+                  ? 'bg-amber-950/90 border-amber-400/70'
+                  : 'bg-emerald-950/90 border-emerald-400/55'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2 text-xs font-bold">
+                <span className={`truncate ${hud.taxiState.activeOrder.isExpress ? 'text-amber-300' : 'text-emerald-300'}`}>
+                  {hud.taxiState.activeOrder.isExpress ? 'VIP · ' : ''}
                   {hud.taxiState.activeOrder.stage === 'to_pickup' ? 'Забрать клиента' : 'Отвезти клиента'}
                 </span>
-                <span className="font-mono-num shrink-0">+${hud.taxiState.activeOrder.fare}</span>
+                <span
+                  className={`font-mono-num shrink-0 ${
+                    hud.taxiState.activeOrder.timeLeft <= 12 ? 'text-red-400 animate-pulse' : 'text-white'
+                  }`}
+                >
+                  {hud.taxiState.activeOrder.timeLeft}с · +${hud.taxiState.activeOrder.fare}
+                </span>
               </div>
-              <div className="text-[11px] text-white truncate">
-                {hud.taxiState.activeOrder.passengerName} · {hud.taxiState.activeOrder.distM}м
+              <div className="text-[11px] text-white truncate flex items-center justify-between gap-1">
+                <span className="truncate">
+                  {hud.taxiState.activeOrder.passengerName} · {hud.taxiState.activeOrder.distM}м
+                </span>
+                {hud.taxiState.streak > 0 && (
+                  <span className="text-[10px] font-mono-num font-bold text-fuchsia-300 shrink-0">
+                    x{hud.taxiState.multiplier.toFixed(2)}
+                  </span>
+                )}
               </div>
-              <div className="text-[10px] text-emerald-200/85 truncate">
+              <div className="text-[10px] text-zinc-200/90 truncate">
                 {!hud.taxiState.inTaxiVehicle
                   ? 'Сядьте в жёлтое такси [F]'
                   : hud.taxiState.activeOrder.stage === 'to_pickup'
@@ -693,57 +815,118 @@ export default function App() {
         </div>
       )}
 
-      {/* Interactive Shop Action Prompt */}
-      {appScreen === 'playing' && !pauseMenuOpen && !hud.activeCutscene && hud.activeShopType && !shopOpen && !hud.wasted && !hud.busted && (
-        <button
-          type="button"
-          onClick={() => setShopOpen(true)}
-          className={`absolute bottom-36 sm:bottom-28 left-1/2 -translate-x-1/2 z-20 px-4 py-2.5 rounded-xl border-2 font-bold text-xs sm:text-sm flex items-center gap-2 shadow-xl active:scale-95 ${
-            hud.activeShopType === 'clothing'
-              ? 'bg-purple-600 border-purple-300 text-white'
-              : hud.activeShopType === 'weapons'
-              ? 'bg-orange-500 border-orange-200 text-zinc-950'
-              : hud.activeShopType === 'food'
-              ? 'bg-emerald-500 border-emerald-200 text-zinc-950'
-              : hud.activeShopType === 'pharmacy'
-              ? 'bg-rose-600 border-rose-200 text-white'
-              : hud.activeShopType === 'dealer'
-              ? 'bg-sky-500 border-sky-200 text-zinc-950'
-              : 'bg-cyan-500 border-cyan-200 text-zinc-950'
-          }`}
-        >
-          {hud.activeShopType === 'clothing' ? (
-            <>
-              <Shirt className="w-4 h-4" />
-              <span>Примерочная · {hud.activeShopName}</span>
-            </>
-          ) : hud.activeShopType === 'weapons' ? (
-            <>
-              <Crosshair className="w-4 h-4" />
-              <span>Оружейная · {hud.activeShopName}</span>
-            </>
-          ) : hud.activeShopType === 'food' ? (
-            <>
-              <Utensils className="w-4 h-4" />
-              <span>Закусочная · {hud.activeShopName}</span>
-            </>
-          ) : hud.activeShopType === 'pharmacy' ? (
-            <>
-              <HeartPulse className="w-4 h-4" />
-              <span>Аптека · {hud.activeShopName}</span>
-            </>
-          ) : hud.activeShopType === 'dealer' ? (
-            <>
-              <Car className="w-4 h-4" />
-              <span>Автосалон · {hud.activeShopName}</span>
-            </>
-          ) : (
-            <>
-              <Scissors className="w-4 h-4" />
-              <span>Сделать стрижку · {hud.activeShopName}</span>
-            </>
-          )}
-        </button>
+      {/* Interactive Contextual Prompts (Shop, Robbery, Gas Pump, Hospital) */}
+      {appScreen === 'playing' && !pauseMenuOpen && !hud.activeCutscene && !shopOpen && !hud.wasted && !hud.busted && (
+        (hud.activeShopType || (hud.robbableTarget && !hud.robbableTarget.active) || hud.nearHospital || hud.nearGasPump) && (
+          <div className="absolute bottom-36 sm:bottom-28 left-1/2 -translate-x-1/2 z-20 flex flex-wrap items-center justify-center gap-2 max-w-[92vw] pointer-events-none">
+            {hud.activeShopType && (
+              <button
+                type="button"
+                onClick={() => setShopOpen(true)}
+                className={`pointer-events-auto px-4 py-2.5 rounded-xl border-2 font-bold text-xs sm:text-sm flex items-center gap-2 shadow-xl active:scale-95 ${
+                  hud.activeShopType === 'clothing'
+                    ? 'bg-purple-600 border-purple-300 text-white'
+                    : hud.activeShopType === 'weapons'
+                    ? 'bg-orange-500 border-orange-200 text-zinc-950'
+                    : hud.activeShopType === 'food'
+                    ? 'bg-emerald-500 border-emerald-200 text-zinc-950'
+                    : hud.activeShopType === 'grocery'
+                    ? 'bg-lime-500 border-lime-200 text-zinc-950'
+                    : hud.activeShopType === 'pharmacy'
+                    ? 'bg-rose-600 border-rose-200 text-white'
+                    : hud.activeShopType === 'dealer'
+                    ? 'bg-sky-500 border-sky-200 text-zinc-950'
+                    : hud.activeShopType === 'gym'
+                    ? 'bg-amber-500 border-amber-200 text-zinc-950'
+                    : 'bg-cyan-500 border-cyan-200 text-zinc-950'
+                }`}
+              >
+                {hud.activeShopType === 'clothing' ? (
+                  <>
+                    <Shirt className="w-4 h-4" />
+                    <span>Примерочная · {hud.activeShopName}</span>
+                  </>
+                ) : hud.activeShopType === 'weapons' ? (
+                  <>
+                    <Crosshair className="w-4 h-4" />
+                    <span>Оружейная · {hud.activeShopName}</span>
+                  </>
+                ) : hud.activeShopType === 'food' ? (
+                  <>
+                    <Utensils className="w-4 h-4" />
+                    <span>Закусочная · {hud.activeShopName}</span>
+                  </>
+                ) : hud.activeShopType === 'grocery' ? (
+                  <>
+                    <ShoppingBasket className="w-4 h-4" />
+                    <span>Продукты 24/7 · {hud.activeShopName}</span>
+                  </>
+                ) : hud.activeShopType === 'pharmacy' ? (
+                  <>
+                    <HeartPulse className="w-4 h-4" />
+                    <span>Аптека · {hud.activeShopName}</span>
+                  </>
+                ) : hud.activeShopType === 'dealer' ? (
+                  <>
+                    <Car className="w-4 h-4" />
+                    <span>Автосалон · {hud.activeShopName}</span>
+                  </>
+                ) : hud.activeShopType === 'gym' ? (
+                  <>
+                    <Dumbbell className="w-4 h-4" />
+                    <span>Качалка · {hud.activeShopName}</span>
+                  </>
+                ) : (
+                  <>
+                    <Scissors className="w-4 h-4" />
+                    <span>Сделать стрижку · {hud.activeShopName}</span>
+                  </>
+                )}
+              </button>
+            )}
+
+            {hud.robbableTarget && !hud.robbableTarget.active && (
+              hud.robbableTarget.cooldownLeft > 0 ? (
+                <div className="px-3.5 py-2 rounded-xl bg-zinc-950/85 border border-white/15 text-zinc-400 text-xs font-semibold">
+                  Касса пуста ({hud.robbableTarget.cooldownLeft}с)
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => engineRef.current?.startRobbery()}
+                  className="pointer-events-auto px-3.5 py-2.5 rounded-xl bg-red-600/95 hover:bg-red-500 border-2 border-red-300 text-white font-bold text-xs sm:text-sm flex items-center gap-1.5 shadow-xl active:scale-95"
+                >
+                  <Banknote className="w-4 h-4" />
+                  <span>Ограбить [B] · ~${hud.robbableTarget.rewardEstimate}</span>
+                </button>
+              )
+            )}
+
+            {hud.nearHospital && !hud.inVehicle && (
+              <button
+                type="button"
+                onClick={() => engineRef.current?.healAtNearestHospital()}
+                className="pointer-events-auto px-4 py-2.5 rounded-xl bg-emerald-600/95 hover:bg-emerald-500 border-2 border-emerald-200 text-white font-bold text-xs sm:text-sm flex items-center gap-2 shadow-xl active:scale-95"
+              >
+                <HeartPulse className="w-4 h-4" />
+                <span>Лечиться [V] · ${hud.nearHospital.healCost}</span>
+              </button>
+            )}
+
+            {hud.nearGasPump && (
+              <button
+                type="button"
+                onClick={() => engineRef.current?.refuelCurrentVehicle()}
+                className="pointer-events-auto px-4 py-2.5 rounded-xl bg-amber-500/95 hover:bg-amber-400 border-2 border-amber-200 text-zinc-950 font-bold text-xs sm:text-sm flex items-center gap-2 shadow-xl active:scale-95"
+              >
+                <Fuel className="w-4 h-4" />
+                <span>
+                  {hud.nearGasPump.needsPatch ? 'Заправить и починить' : 'Заправить'} [V] · ${hud.nearGasPump.fillCost}
+                </span>
+              </button>
+            )}
+          </div>
+        )
       )}
 
       {settingsOpen && (
@@ -825,7 +1008,11 @@ export default function App() {
           engineRef={engineRef}
           hud={hud}
           settings={settings}
-          onClose={() => setPhoneOpen(false)}
+          initialApp={phoneInitialApp}
+          onClose={() => {
+            setPhoneOpen(false);
+            setPhoneInitialApp(null);
+          }}
         />
       )}
 
@@ -838,6 +1025,7 @@ export default function App() {
           armor={hud.armor}
           ammo={hud.ammo}
           styleState={hud.playerStyle}
+          playerStats={hud.playerStats}
           onSelectOutfit={(id) => engineRef.current?.buyOrEquipOutfit(id)}
           onSelectHairstyle={(id) => engineRef.current?.buyOrEquipHairstyle(id)}
           onSelectHairColor={(id) => engineRef.current?.buyOrEquipHairColor(id)}
@@ -845,6 +1033,8 @@ export default function App() {
           onBuyFoodItem={(id) => engineRef.current?.buyFoodItem(id)}
           onBuyPharmacyItem={(id) => engineRef.current?.buyPharmacyItem(id)}
           onBuyDealerItem={(id) => engineRef.current?.buyDealerItem(id)}
+          onBuyGroceryItem={(id) => engineRef.current?.buyGroceryItem(id)}
+          onBuyGymItem={(id) => engineRef.current?.buyGymItem(id)}
           onClose={() => setShopOpen(false)}
         />
       )}

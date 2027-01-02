@@ -1,9 +1,13 @@
-import { Car, Check, Crosshair, HeartPulse, Scissors, Shirt, Utensils, X } from 'lucide-react';
+import { Car, Check, Crosshair, Dumbbell, HeartPulse, Scissors, Shirt, ShoppingBasket, Utensils, X } from 'lucide-react';
 import {
   DEALER_SHOP_CATALOG,
   DealerShopItemId,
   FOOD_SHOP_CATALOG,
   FoodShopItemId,
+  GROCERY_SHOP_CATALOG,
+  GroceryShopItemId,
+  GYM_CATALOG,
+  GymItemId,
   HAIR_COLOR_CATALOG,
   HAIRSTYLE_CATALOG,
   HairColorId,
@@ -12,6 +16,7 @@ import {
   OutfitId,
   PHARMACY_SHOP_CATALOG,
   PharmacyShopItemId,
+  PlayerStatsState,
   PlayerStyleState,
   ShopType,
   WEAPON_SHOP_CATALOG,
@@ -27,6 +32,7 @@ interface ShopModalProps {
   armor: number;
   ammo: Record<WeaponId, number>;
   styleState: PlayerStyleState;
+  playerStats?: PlayerStatsState;
   onSelectOutfit: (id: OutfitId) => void;
   onSelectHairstyle: (id: HairstyleId) => void;
   onSelectHairColor: (id: HairColorId) => void;
@@ -34,6 +40,8 @@ interface ShopModalProps {
   onBuyFoodItem: (id: FoodShopItemId) => void;
   onBuyPharmacyItem: (id: PharmacyShopItemId) => void;
   onBuyDealerItem: (id: DealerShopItemId) => void;
+  onBuyGroceryItem?: (id: GroceryShopItemId) => void;
+  onBuyGymItem?: (id: GymItemId) => void;
   onClose: () => void;
 }
 
@@ -45,6 +53,7 @@ export function ShopModal({
   armor,
   ammo,
   styleState,
+  playerStats,
   onSelectOutfit,
   onSelectHairstyle,
   onSelectHairColor,
@@ -52,6 +61,8 @@ export function ShopModal({
   onBuyFoodItem,
   onBuyPharmacyItem,
   onBuyDealerItem,
+  onBuyGroceryItem,
+  onBuyGymItem,
   onClose,
 }: ShopModalProps) {
   return (
@@ -67,10 +78,14 @@ export function ShopModal({
                   ? 'bg-orange-500/20 text-orange-300'
                   : shopType === 'food'
                   ? 'bg-emerald-500/20 text-emerald-300'
+                  : shopType === 'grocery'
+                  ? 'bg-lime-500/20 text-lime-300'
                   : shopType === 'pharmacy'
                   ? 'bg-rose-500/20 text-rose-300'
                   : shopType === 'dealer'
                   ? 'bg-sky-500/20 text-sky-300'
+                  : shopType === 'gym'
+                  ? 'bg-amber-500/20 text-amber-300'
                   : 'bg-cyan-500/20 text-cyan-300'
               }`}
             >
@@ -80,10 +95,14 @@ export function ShopModal({
                 <Crosshair className="w-5 h-5" />
               ) : shopType === 'food' ? (
                 <Utensils className="w-5 h-5" />
+              ) : shopType === 'grocery' ? (
+                <ShoppingBasket className="w-5 h-5" />
               ) : shopType === 'pharmacy' ? (
                 <HeartPulse className="w-5 h-5" />
               ) : shopType === 'dealer' ? (
                 <Car className="w-5 h-5" />
+              ) : shopType === 'gym' ? (
+                <Dumbbell className="w-5 h-5" />
               ) : (
                 <Scissors className="w-5 h-5" />
               )}
@@ -95,7 +114,7 @@ export function ShopModal({
               <p className="text-[11px] text-zinc-400">
                 Баланс:{' '}
                 <span className="font-mono-num font-bold text-emerald-400">${cash}</span>
-                {(shopType === 'food' || shopType === 'pharmacy') && (
+                {(shopType === 'food' || shopType === 'pharmacy' || shopType === 'grocery') && (
                   <>
                     {' · Здоровье: '}
                     <span className="font-mono-num font-bold text-rose-400">{Math.round(health)}%</span>
@@ -294,7 +313,33 @@ export function ShopModal({
                 );
               })}
             </div>
-          ) : (
+          ) : shopType === 'grocery' ? (
+            <div className="grid grid-cols-1 gap-2">
+              {GROCERY_SHOP_CATALOG.map((item) => {
+                const canAfford = cash >= item.price;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => onBuyGroceryItem?.(item.id)}
+                    className="w-full rounded-xl p-3 border text-left flex items-center justify-between gap-3 bg-zinc-950/70 border-white/10 hover:bg-zinc-800/70 transition-colors active:scale-[0.99]"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-sm font-bold text-white truncate">{item.name}</div>
+                      <div className="text-[11px] text-zinc-400 truncate">{item.desc}</div>
+                    </div>
+                    <span
+                      className={`px-3 py-1.5 rounded-lg font-mono-num text-xs font-bold shrink-0 ${
+                        canAfford ? 'bg-lime-400 text-zinc-950' : 'bg-zinc-800 text-zinc-500'
+                      }`}
+                    >
+                      ${item.price}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          ) : shopType === 'barber' ? (
             <>
               <div>
                 <div className="text-xs font-semibold text-zinc-300 mb-2">Цвет волос</div>
@@ -378,6 +423,77 @@ export function ShopModal({
                 </div>
               </div>
             </>
+          ) : null}
+
+          {shopType === 'gym' && playerStats && (
+            <div className="space-y-3">
+              <div className="grid grid-cols-3 gap-2">
+                <div className="rounded-xl bg-zinc-950/80 border border-white/10 p-2.5 text-center">
+                  <div className="text-[10px] text-emerald-400 font-semibold">Выносливость</div>
+                  <div className="font-display text-lg font-bold text-white font-mono-num">
+                    Ур. {playerStats.staminaLevel}
+                  </div>
+                  <div className="w-full h-1.5 rounded-full bg-zinc-800 mt-1 overflow-hidden">
+                    <div
+                      className="h-full bg-emerald-400"
+                      style={{ width: `${Math.min(100, playerStats.staminaLevel >= 10 ? 100 : (playerStats.staminaXp % 100))}%` }}
+                    />
+                  </div>
+                </div>
+                <div className="rounded-xl bg-zinc-950/80 border border-white/10 p-2.5 text-center">
+                  <div className="text-[10px] text-amber-400 font-semibold">Сила / Урон</div>
+                  <div className="font-display text-lg font-bold text-white font-mono-num">
+                    Ур. {playerStats.strengthLevel}
+                  </div>
+                  <div className="w-full h-1.5 rounded-full bg-zinc-800 mt-1 overflow-hidden">
+                    <div
+                      className="h-full bg-amber-400"
+                      style={{ width: `${Math.min(100, playerStats.strengthLevel >= 10 ? 100 : (playerStats.strengthXp % 100))}%` }}
+                    />
+                  </div>
+                </div>
+                <div className="rounded-xl bg-zinc-950/80 border border-white/10 p-2.5 text-center">
+                  <div className="text-[10px] text-sky-400 font-semibold">Лёгкие (нырок)</div>
+                  <div className="font-display text-lg font-bold text-white font-mono-num">
+                    Ур. {playerStats.oxygenLevel}
+                  </div>
+                  <div className="w-full h-1.5 rounded-full bg-zinc-800 mt-1 overflow-hidden">
+                    <div
+                      className="h-full bg-sky-400"
+                      style={{ width: `${Math.min(100, playerStats.oxygenLevel >= 10 ? 100 : (playerStats.oxygenXp % 100))}%` }}
+                    />
+                  </div>
+                </div>
+              </div>
+              <div className="text-[11px] text-zinc-400">
+                Тренируйте выносливость (долгий бег) и силу (усиление ударов в ближнем бою). Объём лёгких прокачивается под водой.
+              </div>
+              <div className="grid grid-cols-1 gap-2">
+                {GYM_CATALOG.map((item) => {
+                  const canAfford = cash >= item.price;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => onBuyGymItem?.(item.id)}
+                      className="w-full rounded-xl p-3 border text-left flex items-center justify-between gap-3 bg-zinc-950/70 border-white/10 hover:bg-zinc-800/70 active:scale-[0.99]"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-sm font-bold text-white truncate">{item.name}</div>
+                        <div className="text-[11px] text-zinc-400 truncate">{item.desc}</div>
+                      </div>
+                      <span
+                        className={`px-2.5 py-1 rounded-lg font-mono-num text-xs font-bold shrink-0 ${
+                          canAfford ? 'bg-amber-500 text-zinc-950' : 'bg-zinc-800 text-zinc-500'
+                        }`}
+                      >
+                        ${item.price}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
           )}
         </div>
 
